@@ -9,105 +9,9 @@ import re
 import sqlite3
 
 import pytest
+from conftest import MATE, ME, STRANGER, add_match
 
 import db
-
-# One player's stat line. Tests override only the fields they care about.
-STATS = {
-    "score": 4000,
-    "kills": 20,
-    "deaths": 20,
-    "assists": 5,
-    "first_bloods": 2,
-    "headshots": 25,
-    "bodyshots": 70,
-    "legshots": 5,
-    "damage_dealt": 3000,
-}
-
-ME = "puuid-me"
-MATE = "puuid-mate"
-STRANGER = "puuid-stranger"
-
-
-@pytest.fixture
-def conn():
-    """A fresh empty database per test, with the real schema."""
-    connection = db.connect(":memory:")
-    db.create_tables(connection)
-    db.insert_map(
-        connection, {"map_id": "map-ascent", "name": "Ascent", "is_standard_map": 1}
-    )
-    db.insert_queue(
-        connection,
-        {"queue_id": "competitive", "mode_type": "standard", "name": "Competitive"},
-    )
-    db.insert_queue(
-        connection, {"queue_id": "deathmatch", "mode_type": "dm", "name": "Deathmatch"}
-    )
-    db.insert_agents(connection, [{"agent_id": "agent-jett", "name": "Jett"}])
-    # ME and MATE are tracked. STRANGER deliberately is not, so a test can
-    # prove that untracked players in a stored match contribute nothing.
-    db.save_account(connection, ME, "me", "tag")
-    db.save_account(connection, MATE, "mate", "tag")
-    connection.commit()
-    yield connection
-    connection.close()
-
-
-def add_match(
-    conn,
-    match_id,
-    players,
-    *,
-    queue_id="competitive",
-    started_at="2026-09-01T12:00:00Z",
-    won=1,
-    rounds_won=13,
-    rounds_lost=7,
-):
-    """Store one match with the given players, all on the Blue team.
-
-    players is an iterable of (puuid, stat overrides). Everything a test does
-    not name takes the value in STATS.
-    """
-    db.insert_match(
-        conn,
-        {
-            "match_id": match_id,
-            "map_id": "map-ascent",
-            "queue_id": queue_id,
-            "started_at": started_at,
-        },
-    )
-    db.insert_teams(
-        conn,
-        [
-            {
-                "match_id": match_id,
-                "team_id": "Blue",
-                "won": won,
-                "rounds_won": rounds_won,
-                "rounds_lost": rounds_lost,
-            }
-        ],
-    )
-    db.insert_performances(
-        conn,
-        [
-            {
-                "match_id": match_id,
-                "puuid": puuid,
-                "team_id": "Blue",
-                "agent_id": "agent-jett",
-                **STATS,
-                **overrides,
-            }
-            for puuid, overrides in players
-        ],
-    )
-    conn.commit()
-
 
 # ----------------------------------------------------------------------------
 # The per-match counting rule
@@ -201,6 +105,131 @@ def test_storing_a_match_twice_changes_nothing(conn):
     assert conn.execute("SELECT COUNT(*) FROM performances").fetchone()[0] == 1
 
 
+def test_season_filter_keeps_only_that_act(conn):
+    """Without it every figure averages two years of play into one number."""
+    add_match(conn, "match-now", [(ME, {"kills": 30})], season="e11a5")
+    add_match(conn, "match-then", [(ME, {"kills": 10})], season="e9a1")
+
+    current = db.headline_stats(conn, season="e11a5")
+    every_act = db.headline_stats(conn)
+
+    # Kills first: matches == 1 would also hold if the filter matched nothing
+    # and the arrange had stored one match.
+    assert current["kills"] == 30
+    assert current["matches"] == 1
+    assert every_act["kills"] == 40
+
+
+def test_season_filter_applies_to_splits(conn):
+    add_match(conn, "match-now", [(ME, {"kills": 30})], season="e11a5")
+    add_match(conn, "match-then", [(ME, {"kills": 10})], season="e9a1")
+
+    (jett,) = db.split_stats(conn, "agent", season="e9a1")
+
+    assert jett["kills"] == 10
+    assert jett["matches"] == 1
+
+
+def test_seasons_are_ordered_by_when_they_were_played(conn):
+    """Act codes do not sort as text: "e9a1" > "e11a5"."""
+    add_match(conn, "match-1", [(ME, {})], season="e9a1", started_at="2024-07-01")
+    add_match(conn, "match-2", [(ME, {})], season="e11a5", started_at="2026-09-01")
+    add_match(conn, "match-3", [(ME, {})], season="e11a5", started_at="2026-09-02")
+    add_match(conn, "match-dm", [(ME, {})], season="e11a6", queue_id="deathmatch")
+
+    rows = [(row["season"], row["matches"]) for row in db.seasons(conn)]
+
+    assert rows == [("e11a5", 2), ("e9a1", 1)]
+
+
+def test_damage_received_is_summed_per_appearance(conn):
+    add_match(conn, "match-shared", [(ME, {}), (MATE, {"damage_received": 1000})])
+
+    totals = db.headline_stats(conn)
+
+    assert totals["damage_received"] == 3600
+    assert totals["damage"] == 6000
+
+
+# ----------------------------------------------------------------------------
+# Rank and level
+# ----------------------------------------------------------------------------
+
+
+def standing(conn, puuid=ME, season=None):
+    (row,) = db.standings(conn, puuid=puuid, season=season)
+    return row
+
+
+def test_peak_is_the_highest_rank_not_the_latest(conn):
+    add_match(conn, "match-1", [(ME, {"tier_id": 21})], started_at="2026-09-01")
+    add_match(conn, "match-2", [(ME, {"tier_id": 19})], started_at="2026-09-02")
+
+    row = standing(conn)
+
+    assert row["current_tier"] == "Diamond 2"
+    assert row["peak_tier"] == "Ascendant 1"
+    assert row["peak_tier_id"] == 21
+
+
+def test_other_queues_do_not_set_the_rank(conn):
+    """Every non-competitive queue reports tier 0, which would read as unranked."""
+    add_match(conn, "match-comp", [(ME, {})], started_at="2026-09-01")
+    add_match(
+        conn,
+        "match-dm",
+        [(ME, {"tier_id": 0})],
+        queue_id="deathmatch",
+        started_at="2026-09-02",
+    )
+
+    assert standing(conn)["current_tier"] == "Diamond 2"
+
+
+def test_season_scopes_rank_and_level(conn):
+    add_match(
+        conn,
+        "match-then",
+        [(ME, {"tier_id": 16, "account_level": 90})],
+        season="e9a1",
+        started_at="2024-08-01",
+    )
+    add_match(conn, "match-now", [(ME, {"tier_id": 21})], started_at="2026-09-01")
+
+    then = standing(conn, season="e9a1")
+
+    assert then["current_tier"] == "Platinum 2"
+    assert then["peak_tier"] == "Platinum 2"
+    assert then["level"] == 90
+    assert standing(conn)["peak_tier"] == "Ascendant 1"
+
+
+def test_level_skips_zero_and_reads_every_queue(conn):
+    """The API sends level 0 for some matches; a deathmatch still has a real level."""
+    add_match(conn, "match-1", [(ME, {"account_level": 200})], started_at="2026-09-01")
+    add_match(
+        conn,
+        "match-2",
+        [(ME, {"account_level": 205})],
+        queue_id="deathmatch",
+        started_at="2026-09-02",
+    )
+    add_match(conn, "match-3", [(ME, {"account_level": 0})], started_at="2026-09-03")
+
+    assert standing(conn)["level"] == 205
+
+
+def test_an_account_with_no_matches_still_gets_a_row(conn):
+    """None rather than a missing row, so a caller listing accounts loses none."""
+    add_match(conn, "match-1", [(ME, {})])
+
+    rows = {row["name"]: row for row in db.standings(conn)}
+
+    assert rows["me"]["current_tier"] == "Diamond 2"
+    assert rows["mate"]["current_tier"] is None
+    assert rows["mate"]["level"] is None
+
+
 # ----------------------------------------------------------------------------
 # Edge cases and the split allowlist
 # ----------------------------------------------------------------------------
@@ -237,6 +266,7 @@ def test_foreign_keys_are_enforced(conn):
         "map_id": "map-haven",
         "queue_id": "competitive",
         "started_at": "2026-09-01T12:00:00Z",
+        "season": "e11a5",
     }
 
     with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY constraint failed"):

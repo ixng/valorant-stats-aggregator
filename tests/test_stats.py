@@ -19,6 +19,7 @@ BASELINE = {
     "score": 4000,
     "rounds": 20,
     "damage": 3000,
+    "damage_received": 2600,
     "headshots": 25,
     "bodyshots": 70,
     "legshots": 5,
@@ -44,6 +45,7 @@ def test_derive_computes_every_ratio():
         "kd": 2.0,
         "acs": 200.0,
         "adr": 150.0,
+        "dd_delta": 20.0,
         "hs_percent": 25.0,
     }
 
@@ -55,6 +57,7 @@ def test_derive_keeps_full_precision():
         "kd": 97 / 51,
         "acs": 4001 / 21,
         "adr": 3001 / 21,
+        "dd_delta": (3001 - 2602) / 21,
         "hs_percent": 100 * 25 / (25 + 70 + 6),
     }
     result = stats.derive(
@@ -66,6 +69,7 @@ def test_derive_keeps_full_precision():
             score=4001,
             rounds=21,
             damage=3001,
+            damage_received=2602,
             headshots=25,
             bodyshots=70,
             legshots=6,
@@ -80,6 +84,11 @@ def test_combined_acs_is_pooled_not_averaged():
     assert pooled_acs != mean_of_both_matches_acs
     derived_pooled_acs = stats.derive(totals(score=6800, rounds=45))["acs"]
     assert derived_pooled_acs == pooled_acs
+
+
+def test_dd_delta_goes_negative_when_more_damage_is_taken():
+    """A delta, not a ratio, so a losing trade is a negative number, not None."""
+    assert stats.derive(totals(damage=2000, damage_received=2600))["dd_delta"] == -30.0
 
 
 def test_derive_branches_agree_on_keys():
@@ -98,6 +107,7 @@ EMPTY = {
     "score": None,
     "rounds": None,
     "damage": None,
+    "damage_received": None,
     "headshots": None,
     "bodyshots": None,
     "legshots": None,

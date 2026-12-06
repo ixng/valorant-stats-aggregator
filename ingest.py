@@ -83,6 +83,17 @@ def agent_rows(match):
     return agents
 
 
+def tier_rows(match):
+    tiers = []
+
+    for player in match["players"]:
+        tier = {"tier_id": player["tier"]["id"], "name": player["tier"]["name"]}
+        if tier not in tiers:
+            tiers.append(tier)
+
+    return tiers
+
+
 def match_row(match):
     match_data = match["metadata"]
     row = {
@@ -90,6 +101,7 @@ def match_row(match):
         "map_id": match_data["map"]["id"],
         "queue_id": queue_id(match_data),
         "started_at": match_data["started_at"],
+        "season": match_data["season"]["short"],
     }
 
     return row
@@ -150,6 +162,9 @@ def performance_rows(match):
             "bodyshots": stats["bodyshots"],
             "legshots": stats["legshots"],
             "damage_dealt": stats["damage"]["dealt"],
+            "damage_received": stats["damage"]["received"],
+            "account_level": player["account_level"],
+            "tier_id": player["tier"]["id"],
         }
         list_of_players.append(row)
 
@@ -166,6 +181,7 @@ def save_match(conn, match):
         db.insert_map(conn, map_row(match))
         db.insert_queue(conn, queue_row(match))
         db.insert_agents(conn, agent_rows(match))
+        db.insert_tiers(conn, tier_rows(match))
         db.insert_match(conn, match_row(match))
         db.insert_match_archive(conn, archive_row(match))
         db.insert_teams(conn, team_rows(match))

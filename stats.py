@@ -1,5 +1,5 @@
 # Named once so the no-data branch below cannot drift from the normal one.
-RATIOS = ("win_rate", "kd", "acs", "adr", "hs_percent")
+RATIOS = ("win_rate", "kd", "acs", "adr", "dd_delta", "hs_percent")
 
 
 def _ratio(numerator, denominator):
@@ -22,5 +22,9 @@ def derive(totals):
         "kd": _ratio(totals["kills"], totals["deaths"]),
         "acs": _ratio(totals["score"], totals["rounds"]),
         "adr": _ratio(totals["damage"], totals["rounds"]),
+        # Damage delta per round: dealt minus received, so it can go negative.
+        "dd_delta": _ratio(
+            totals["damage"] - totals["damage_received"], totals["rounds"]
+        ),
         "hs_percent": _ratio(100 * totals["headshots"], shots),
     }
