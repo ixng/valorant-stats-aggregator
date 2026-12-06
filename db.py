@@ -27,6 +27,7 @@ def create_tables(conn):
     create_performances_table(conn)
     create_queues_table(conn)
     create_teams_table(conn)
+    create_tiers_table(conn)
 
 
 def create_accounts_table(conn):
@@ -60,6 +61,16 @@ def create_agents_table(conn):
     conn.commit()
 
 
+def create_tiers_table(conn):
+    """Competitive ranks. The id orders them, which the name cannot: "Diamond 3" does not sort."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS tiers "
+        "(tier_id INTEGER NOT NULL PRIMARY KEY, "
+        "name TEXT NOT NULL)"
+    )
+    conn.commit()
+
+
 def create_queues_table(conn):
     conn.execute(
         "CREATE TABLE IF NOT EXISTS queues "
@@ -77,7 +88,8 @@ def create_matches_table(conn):
         "(match_id TEXT NOT NULL PRIMARY KEY, "
         "map_id TEXT NOT NULL REFERENCES maps(map_id), "
         "queue_id TEXT NOT NULL REFERENCES queues(queue_id), "
-        "started_at TEXT NOT NULL)"
+        "started_at TEXT NOT NULL, "
+        "season TEXT NOT NULL)"
     )
     conn.commit()
 
@@ -120,6 +132,9 @@ def create_performances_table(conn):
         "bodyshots INTEGER NOT NULL,"
         "legshots INTEGER NOT NULL,"
         "damage_dealt INTEGER NOT NULL,"
+        "damage_received INTEGER NOT NULL,"
+        "account_level INTEGER NOT NULL,"
+        "tier_id INTEGER NOT NULL REFERENCES tiers(tier_id),"
         "PRIMARY KEY (match_id,puuid),"
         "FOREIGN KEY (match_id,team_id) REFERENCES teams(match_id,team_id))"
     )
@@ -211,11 +226,20 @@ def insert_agents(conn, rows):
     )
 
 
+def insert_tiers(conn, rows):
+    conn.executemany(
+        "INSERT INTO tiers (tier_id, name) "
+        "VALUES (:tier_id, :name) "
+        "ON CONFLICT (tier_id) DO NOTHING",
+        rows,
+    )
+
+
 def insert_match(conn, row):
     """Insert one match. Does nothing if it is already stored, since a finished match never changes."""
     conn.execute(
-        "INSERT INTO matches (match_id, map_id, queue_id, started_at) "
-        "VALUES (:match_id, :map_id, :queue_id, :started_at) "
+        "INSERT INTO matches (match_id, map_id, queue_id, started_at, season) "
+        "VALUES (:match_id, :map_id, :queue_id, :started_at, :season) "
         "ON CONFLICT (match_id) DO NOTHING ",
         row,
     )
@@ -242,8 +266,8 @@ def insert_teams(conn, rows):
 def insert_performances(conn, rows):
     """Insert the player rows for one match. Skips any already stored."""
     conn.executemany(
-        "INSERT INTO performances (match_id, puuid, team_id, agent_id, score, kills, deaths, assists,first_bloods, headshots, bodyshots, legshots, damage_dealt) "
-        "VALUES (:match_id, :puuid, :team_id, :agent_id, :score, :kills, :deaths, :assists,:first_bloods, :headshots, :bodyshots, :legshots, :damage_dealt) "
+        "INSERT INTO performances (match_id, puuid, team_id, agent_id, score, kills, deaths, assists, first_bloods, headshots, bodyshots, legshots, damage_dealt, damage_received, account_level, tier_id) "
+        "VALUES (:match_id, :puuid, :team_id, :agent_id, :score, :kills, :deaths, :assists, :first_bloods, :headshots, :bodyshots, :legshots, :damage_dealt, :damage_received, :account_level, :tier_id) "
         "ON CONFLICT (match_id, puuid) DO NOTHING ",
         rows,
     )
@@ -286,36 +310,49 @@ def match_counts(conn, puuid=None, queue_id="competitive"):
     return row
 
 
-def headline_stats(conn, puuid=None, queue_id="competitive"):
-    """Return the raw totals for these matches. All accounts combined when puuid is None."""
-
-    cursor = conn.execute(
-        "SELECT COUNT(DISTINCT m.match_id) AS matches, COUNT(DISTINCT CASE WHEN t.won = 1 THEN m.match_id END) AS wins, SUM(p.kills) AS kills, SUM(p.deaths) AS deaths , SUM(p.assists) AS assists, SUM(p.score) AS score, SUM(p.damage_dealt) AS damage, SUM(p.headshots) AS headshots, SUM(p.bodyshots) AS bodyshots, SUM(p.legshots) AS legshots, SUM(p.first_bloods) AS first_bloods, SUM(t.rounds_won + t.rounds_lost) AS rounds "
-        "FROM performances p "
-        "JOIN accounts a ON a.puuid = p.puuid "
-        "JOIN matches m ON m.match_id = p.match_id "
-        "JOIN teams t ON (t.match_id,t.team_id) = (p.match_id,p.team_id) "
-        "WHERE m.queue_id = :queue_id "
-        "AND (:puuid IS NULL OR p.puuid = :puuid)",
-        {"queue_id": queue_id, "puuid": puuid},
-    )
-    return cursor.fetchone()
-
-
 TOTALS = (
-    "COUNT(DISTINCT m.match_id) AS matches,"
+    "COUNT(DISTINCT m.match_id) AS matches, "
     "COUNT(DISTINCT CASE WHEN t.won = 1 THEN m.match_id END) AS wins, "
     "SUM(p.kills) AS kills, "
     "SUM(p.deaths) AS deaths, "
     "SUM(p.assists) AS assists, "
     "SUM(p.score) AS score, "
     "SUM(p.damage_dealt) AS damage, "
+    "SUM(p.damage_received) AS damage_received, "
     "SUM(p.headshots) AS headshots, "
     "SUM(p.bodyshots) AS bodyshots, "
     "SUM(p.legshots) AS legshots, "
     "SUM(p.first_bloods) AS first_bloods, "
     "SUM(t.rounds_won + t.rounds_lost) AS rounds "
 )
+
+# The joins and filters every aggregate shares. The accounts join is what keeps
+# the nine untracked players in each match out of the totals. A None filter
+# matches everything, so callers pass only what they want narrowed.
+FROM_AND_WHERE = (
+    "FROM performances p "
+    "JOIN accounts a ON a.puuid = p.puuid "
+    "JOIN matches m ON m.match_id = p.match_id "
+    "JOIN teams t ON (t.match_id, t.team_id) = (p.match_id, p.team_id) "
+    "{join}"
+    "WHERE m.queue_id = :queue_id "
+    "AND (:puuid IS NULL OR p.puuid = :puuid) "
+    "AND (:season IS NULL OR m.season = :season) "
+)
+
+
+def headline_stats(conn, puuid=None, queue_id="competitive", season=None):
+    """Return the raw totals for these matches.
+
+    All accounts combined when puuid is None, every act when season is None.
+    """
+
+    cursor = conn.execute(
+        f"SELECT {TOTALS} {FROM_AND_WHERE.format(join='')}",
+        {"queue_id": queue_id, "puuid": puuid, "season": season},
+    )
+    return cursor.fetchone()
+
 
 SPLITS = {
     "agent": {
@@ -331,10 +368,10 @@ SPLITS = {
 }
 
 
-def split_stats(conn, split, puuid=None, queue_id="competitive"):
+def split_stats(conn, split, puuid=None, queue_id="competitive", season=None):
     """Return one row of totals per agent or per map.
 
-    split is a key of SPLITS. The same two grains as headline_stats apply.
+    split is a key of SPLITS. The same two grains and filters as headline_stats apply.
     """
 
     if split not in SPLITS:
@@ -344,16 +381,80 @@ def split_stats(conn, split, puuid=None, queue_id="competitive"):
 
     cursor = conn.execute(
         f"SELECT {parts['label']} AS split_value, {TOTALS} "
-        "FROM performances p "
-        "JOIN accounts a ON a.puuid = p.puuid "
-        "JOIN matches m ON m.match_id = p.match_id "
-        "JOIN teams t ON (t.match_id,t.team_id) = (p.match_id, p.team_id) "
-        f"{parts['join']} "
-        "WHERE m.queue_id = :queue_id "
-        "AND (:puuid IS NULL OR p.puuid = :puuid) "
+        f"{FROM_AND_WHERE.format(join=parts['join'])}"
         f"GROUP BY {parts['group']} "
         "ORDER BY matches DESC ",
-        {"queue_id": queue_id, "puuid": puuid},
+        {"queue_id": queue_id, "puuid": puuid, "season": season},
     )
 
+    return cursor.fetchall()
+
+
+def seasons(conn, queue_id="competitive"):
+    """Return every act with stored matches in this queue, newest first.
+
+    Act codes look like "e11a5", which does not sort as text ("e9" > "e11"), so
+    the order comes from the matches themselves.
+    """
+    cursor = conn.execute(
+        "SELECT season, COUNT(*) AS matches, "
+        "MIN(started_at) AS first_played, MAX(started_at) AS last_played "
+        "FROM matches "
+        "WHERE queue_id = :queue_id "
+        "GROUP BY season ORDER BY last_played DESC",
+        {"queue_id": queue_id},
+    )
+    return cursor.fetchall()
+
+
+def standings(conn, puuid=None, season=None):
+    """Return each tracked account's current rank, peak rank and level.
+
+    One row per account, never a combined row: a rank is neither a sum nor an
+    average, so there is nothing to pool. Ordered by name, like all_accounts.
+
+    Rank comes from competitive matches only, since every other queue reports
+    tier 0. The API records the tier a player held going into a match, so the
+    current rank is the one held at the start of the latest stored match. With
+    a season, both ranks and the level are as of that act; without one, peak is
+    the highest in all stored history.
+
+    Level is read from any queue, skipping the 0 the API sends for some
+    matches. Columns are None for an account with nothing in range.
+
+    Window functions rather than SQLite's bare-column MAX, which PostgreSQL
+    does not accept.
+    """
+    cursor = conn.execute(
+        "WITH ranked AS ("
+        "  SELECT p.puuid, p.tier_id, "
+        "  ROW_NUMBER() OVER (PARTITION BY p.puuid "
+        "    ORDER BY m.started_at DESC, m.match_id DESC) AS recency, "
+        "  ROW_NUMBER() OVER (PARTITION BY p.puuid "
+        "    ORDER BY p.tier_id DESC, m.started_at DESC) AS height "
+        "  FROM performances p JOIN matches m ON m.match_id = p.match_id "
+        "  WHERE m.queue_id = 'competitive' "
+        "  AND (:season IS NULL OR m.season = :season)"
+        "), levelled AS ("
+        "  SELECT p.puuid, p.account_level, "
+        "  ROW_NUMBER() OVER (PARTITION BY p.puuid "
+        "    ORDER BY m.started_at DESC, m.match_id DESC) AS recency "
+        "  FROM performances p JOIN matches m ON m.match_id = p.match_id "
+        "  WHERE p.account_level > 0 "
+        "  AND (:season IS NULL OR m.season = :season)"
+        ") "
+        "SELECT a.name, a.tag, a.puuid, "
+        "current.tier_id AS current_tier_id, current_tier.name AS current_tier, "
+        "peak.tier_id AS peak_tier_id, peak_tier.name AS peak_tier, "
+        "levelled.account_level AS level "
+        "FROM accounts a "
+        "LEFT JOIN ranked current ON current.puuid = a.puuid AND current.recency = 1 "
+        "LEFT JOIN tiers current_tier ON current_tier.tier_id = current.tier_id "
+        "LEFT JOIN ranked peak ON peak.puuid = a.puuid AND peak.height = 1 "
+        "LEFT JOIN tiers peak_tier ON peak_tier.tier_id = peak.tier_id "
+        "LEFT JOIN levelled ON levelled.puuid = a.puuid AND levelled.recency = 1 "
+        "WHERE (:puuid IS NULL OR a.puuid = :puuid) "
+        "ORDER BY a.name",
+        {"puuid": puuid, "season": season},
+    )
     return cursor.fetchall()

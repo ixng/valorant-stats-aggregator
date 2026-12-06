@@ -167,9 +167,22 @@ python report.py --split agent
 python report.py --split map
 python report.py --account "donner kebab#bossm"
 python report.py --queue competitive
+python report.py --season e11a5
+python report.py --season latest
 ```
 
-Reads the local database only and makes no API calls.
+Reads the local database only and makes no API calls. Without `--season` every act is combined. The headline view also prints each account's current rank, peak rank and level, for the act chosen.
+
+### Rebuild from the archive
+
+```bash
+python rebuild.py
+python rebuild.py --replace
+```
+
+Every match's raw API response is stored compressed in `match_archives`. When the extractor learns to read a new field, `rebuild.py` replays every archived match through it into a fresh `valstats.rebuilt.db`, so the new column is filled for all of history and not just for matches ingested from then on. It makes no API calls, which matters because the API no longer serves the older matches.
+
+It then compares every column the old file already had against the rebuilt one, and `--replace` swaps the new file in only if they all match, keeping the old one as `valstats.before-rebuild-<timestamp>.db`. After changing the schema, rebuild before ingesting: `ingest.py` writes to the new columns and fails on a database that does not have them yet.
 
 ### Publish the aggregates
 
@@ -178,16 +191,16 @@ python export_d1.py
 cd worker && npx wrangler d1 execute valstats --remote --file stats.sql
 ```
 
-The export runs from the repo root, the load from `worker/`. Check it landed:
+The export runs from the repo root, the load from `worker/`. Each export replaces the published tables whole rather than updating them, so nothing from an earlier export survives. Check it landed:
 
 ```bash
-curl -s https://valstats-api.ixng.workers.dev/stats/combined | grep matches
+curl -s https://valstats-api.ixng.workers.dev/stats/combined | grep -E 'season|matches'
 ```
 ---
 
 ## Tests and CI
 
-28 tests, run by GitHub Actions on every push and every pull request along with
+51 tests, run by GitHub Actions on every push and every pull request along with
 `ruff` and `black --check`.
 
 ```bash
@@ -197,8 +210,11 @@ pytest -v
 | File | Tests | What it covers |
 |---|---|---|
 | `tests/test_config.py` | 13 | Every way a config file can be malformed |
-| `tests/test_db.py` | 8 | The per-match counting rule, the queue filter, idempotency, the split allowlist, the foreign key pragma |
-| `tests/test_stats.py` | 7 | The five formulas against figures worked out by hand, that no rounding happens, and the zero-denominator cases |
+| `tests/test_db.py` | 17 | The per-match counting rule, the queue and act filters, rank and peak rank, idempotency, the split allowlist, the foreign key pragma |
+| `tests/test_stats.py` | 8 | The six formulas against figures worked out by hand, that no rounding happens, and the zero-denominator cases |
+| `tests/test_rebuild.py` | 4 | That the archive reproduces the database, fills a new column, and that a changed value is caught |
+| `tests/test_export.py` | 6 | What gets published per act, that ranks are never combined, and that the export loads into the Worker's schema |
+| `tests/test_report.py` | 3 | Rounding at display, including that a delta rounding to zero prints without a minus sign |
 
 The tests need no database and no API key. The config tests read fixtures committed to the repository, and the database tests build their own in-memory data base from the real schema, so that no cross-test contamination can happen.
 
@@ -212,12 +228,16 @@ The aggregates are published as a read-only JSON API on Cloudflare Workers, back
 
 | Route | Returns |
 |---|---|
-| `/` | the accounts held, with ready-made URLs for each view |
-| `/stats/{account}` | that account's overall totals and rates |
+| `/` | the acts and accounts held, with ready-made URLs for each view |
+| `/stats/{account}` | that account's overall totals and rates, and its rank, peak rank and level |
 | `/stats/{account}/agent` | one entry per agent |
 | `/stats/{account}/map` | one entry per map |
 
 `{account}` is `combined` or a percent-encoded Riot ID, so `donner%20kebab%23bossm`.
+
+**The latest act by default.** Every stats route shows the most recently played act unless asked otherwise: `?season=e11a5` for one act, `?season=all` for every act combined. A figure averaged over two years of play at three different ranks describes no period of time, so the whole history has to be asked for by name. Every response states the act it covers.
+
+**Rank is per account only.** It is published in its own table rather than beside the sums, because a rank is neither a sum nor an average, and `combined` has no rank since there is nothing to pool.
 
 **Ingestion stays local.** The Worker holds no API key and calls no third-party service. `export_d1.py` reads the database through the same functions `report.py` uses and writes the derived totals as SQL, which wrangler pushes to D1. No per-match rows and no raw responses are published, so the nine other players in each match never leave the machine.
 
@@ -327,6 +347,7 @@ Matches do leave the window eventually, so each raw response is still archived a
 | `api.py` | HTTP client: rate limiting, retries, typed errors |
 | `resolve.py` | resolves accounts to PUUIDs |
 | `ingest.py` | fetches matches and stores them |
+| `rebuild.py` | rebuilds the database from its archive of raw responses |
 | `db.py` | SQLite schema, writes and aggregation queries |
 | `stats.py` | turns the stored sums into rates |
 | `report.py` | prints the stats in a terminal |
