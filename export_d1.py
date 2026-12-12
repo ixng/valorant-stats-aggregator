@@ -95,16 +95,16 @@ def collect_totals(conn):
     """Return every totals row: overall and both splits, combined and per account, per act."""
     targets = [("combined", None)]
     for account in db.all_accounts(conn):
-        targets.append((label(account), account["puuid"]))
+        targets.append((label(account), [account["puuid"]]))
 
     rows = []
     for season, published in acts(conn):
-        for name, puuid in targets:
-            overall = db.headline_stats(conn, puuid, QUEUE_ID, season)
+        for name, puuids in targets:
+            overall = db.headline_stats(conn, puuids, QUEUE_ID, season)
             rows.append(totals_row(name, published, "overall", "", overall))
 
             for split in sorted(db.SPLITS):
-                for totals in db.split_stats(conn, split, puuid, QUEUE_ID, season):
+                for totals in db.split_stats(conn, split, puuids, QUEUE_ID, season):
                     value = totals["split_value"]
                     rows.append(totals_row(name, published, split, value, totals))
 

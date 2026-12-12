@@ -13,6 +13,22 @@ def connect(path):
     return conn
 
 
+def refresh_statistics(conn):
+    """Record row counts per table and index, so the query planner chooses well.
+
+    Without them SQLite guesses, and on this data it guesses badly for the
+    per-act queries: measured on 647 matches, the D1 export took 326 ms before
+    and 59 ms after. The counts go in SQLite's own sqlite_stat1 table and no
+    data is touched. They are a snapshot, so this runs after every write that
+    changes table sizes much: the end of ingestion and of a rebuild.
+
+    SQLite only. PostgreSQL keeps its statistics up to date by itself, so this
+    goes when 2.6 moves the database.
+    """
+    conn.execute("ANALYZE")
+    conn.commit()
+
+
 # ----------------------------------------------------------------------------
 # Schema
 # ----------------------------------------------------------------------------
@@ -294,20 +310,35 @@ def known_match_ids(conn, match_ids):
     return {row[0] for row in cursor}
 
 
-def match_counts(conn, puuid=None, queue_id="competitive"):
-    """Return (matches, wins). All accounts combined when puuid is None."""
-    cursor = conn.execute(
-        "SELECT COUNT(*), SUM(t.won) "
-        "FROM performances p "
-        "JOIN accounts a ON a.puuid = p.puuid "
-        "JOIN matches m ON m.match_id = p.match_id "
-        "JOIN teams t ON (t.match_id,t.team_id) = (p.match_id,p.team_id) "
-        "WHERE m.queue_id = :queue_id "
-        "AND (:puuid IS NULL OR p.puuid = :puuid)",
-        {"queue_id": queue_id, "puuid": puuid},
-    )
-    row = cursor.fetchone()
-    return row
+def account_filter(puuids, column="p.puuid"):
+    """Return (clause, params) narrowing a query to a chosen set of accounts.
+
+    None means every tracked account and adds nothing. Any other iterable means
+    exactly those accounts, and an empty one means none: it matches no rows
+    rather than falling back to everyone, so an empty selection cannot quietly
+    show the whole history.
+
+    One named placeholder per PUUID, so the values still go through execute as
+    parameters and only generated names reach the SQL text. Named rather than
+    qmark because the queries already bind :queue_id and :season, and mixing
+    the two styles in one statement raises from Python 3.14.
+
+    A bare string is refused: it iterates by character, so one PUUID in place
+    of a list would build a 36-way IN of single characters and match nothing.
+    """
+    if puuids is None:
+        return "", {}
+    if isinstance(puuids, (str, bytes)):
+        raise TypeError(
+            f"puuids must be a collection of PUUIDs or None, not a bare string: "
+            f"pass [{puuids!r}]"
+        )
+
+    params = {f"puuid_{position}": puuid for position, puuid in enumerate(puuids)}
+    if not params:
+        return "AND 1 = 0 ", {}
+    placeholders = ", ".join(f":{name}" for name in params)
+    return f"AND {column} IN ({placeholders}) ", params
 
 
 TOTALS = (
@@ -327,8 +358,9 @@ TOTALS = (
 )
 
 # The joins and filters every aggregate shares. The accounts join is what keeps
-# the nine untracked players in each match out of the totals. A None filter
-# matches everything, so callers pass only what they want narrowed.
+# the nine untracked players in each match out of the totals. {accounts} is
+# account_filter's clause. A None filter matches everything, so callers pass
+# only what they want narrowed.
 FROM_AND_WHERE = (
     "FROM performances p "
     "JOIN accounts a ON a.puuid = p.puuid "
@@ -336,20 +368,22 @@ FROM_AND_WHERE = (
     "JOIN teams t ON (t.match_id, t.team_id) = (p.match_id, p.team_id) "
     "{join}"
     "WHERE m.queue_id = :queue_id "
-    "AND (:puuid IS NULL OR p.puuid = :puuid) "
+    "{accounts}"
     "AND (:season IS NULL OR m.season = :season) "
 )
 
 
-def headline_stats(conn, puuid=None, queue_id="competitive", season=None):
+def headline_stats(conn, puuids=None, queue_id="competitive", season=None):
     """Return the raw totals for these matches.
 
-    All accounts combined when puuid is None, every act when season is None.
+    puuids picks the accounts combined, as account_filter reads it: None for
+    every tracked account. season None means every act.
     """
 
+    accounts, params = account_filter(puuids)
     cursor = conn.execute(
-        f"SELECT {TOTALS} {FROM_AND_WHERE.format(join='')}",
-        {"queue_id": queue_id, "puuid": puuid, "season": season},
+        f"SELECT {TOTALS} {FROM_AND_WHERE.format(join='', accounts=accounts)}",
+        {"queue_id": queue_id, "season": season, **params},
     )
     return cursor.fetchone()
 
@@ -368,7 +402,7 @@ SPLITS = {
 }
 
 
-def split_stats(conn, split, puuid=None, queue_id="competitive", season=None):
+def split_stats(conn, split, puuids=None, queue_id="competitive", season=None):
     """Return one row of totals per agent or per map.
 
     split is a key of SPLITS. The same two grains and filters as headline_stats apply.
@@ -378,13 +412,14 @@ def split_stats(conn, split, puuid=None, queue_id="competitive", season=None):
         raise ValueError(f"unknown split {split!r}, expected one of {sorted(SPLITS)}")
 
     parts = SPLITS[split]
+    accounts, params = account_filter(puuids)
 
     cursor = conn.execute(
         f"SELECT {parts['label']} AS split_value, {TOTALS} "
-        f"{FROM_AND_WHERE.format(join=parts['join'])}"
+        f"{FROM_AND_WHERE.format(join=parts['join'], accounts=accounts)}"
         f"GROUP BY {parts['group']} "
         "ORDER BY matches DESC ",
-        {"queue_id": queue_id, "puuid": puuid, "season": season},
+        {"queue_id": queue_id, "season": season, **params},
     )
 
     return cursor.fetchall()
@@ -407,7 +442,7 @@ def seasons(conn, queue_id="competitive"):
     return cursor.fetchall()
 
 
-def standings(conn, puuid=None, season=None):
+def standings(conn, puuids=None, season=None):
     """Return each tracked account's current rank, peak rank and level.
 
     One row per account, never a combined row: a rank is neither a sum nor an
@@ -417,14 +452,22 @@ def standings(conn, puuid=None, season=None):
     tier 0. The API records the tier a player held going into a match, so the
     current rank is the one held at the start of the latest stored match. With
     a season, both ranks and the level are as of that act; without one, peak is
-    the highest in all stored history.
+    the highest in all stored history. puuids selects accounts as in
+    headline_stats.
 
     Level is read from any queue, skipping the 0 the API sends for some
     matches. Columns are None for an account with nothing in range.
 
     Window functions rather than SQLite's bare-column MAX, which PostgreSQL
-    does not accept.
+    does not accept. Both subqueries keep only the chosen tracked accounts
+    before ranking: ranking every player in every match first, then discarding
+    nine in ten, was most of the export's running time.
     """
+    accounts, params = account_filter(puuids, column="a.puuid")
+    players, _ = account_filter(puuids)
+    # Joined to accounts so the nine untracked players in each match are never
+    # ranked, the same join that keeps them out of headline_stats.
+    tracked = "JOIN accounts tracked ON tracked.puuid = p.puuid "
     cursor = conn.execute(
         "WITH ranked AS ("
         "  SELECT p.puuid, p.tier_id, "
@@ -433,14 +476,18 @@ def standings(conn, puuid=None, season=None):
         "  ROW_NUMBER() OVER (PARTITION BY p.puuid "
         "    ORDER BY p.tier_id DESC, m.started_at DESC) AS height "
         "  FROM performances p JOIN matches m ON m.match_id = p.match_id "
+        f"  {tracked}"
         "  WHERE m.queue_id = 'competitive' "
+        f"  {players}"
         "  AND (:season IS NULL OR m.season = :season)"
         "), levelled AS ("
         "  SELECT p.puuid, p.account_level, "
         "  ROW_NUMBER() OVER (PARTITION BY p.puuid "
         "    ORDER BY m.started_at DESC, m.match_id DESC) AS recency "
         "  FROM performances p JOIN matches m ON m.match_id = p.match_id "
+        f"  {tracked}"
         "  WHERE p.account_level > 0 "
+        f"  {players}"
         "  AND (:season IS NULL OR m.season = :season)"
         ") "
         "SELECT a.name, a.tag, a.puuid, "
@@ -453,8 +500,8 @@ def standings(conn, puuid=None, season=None):
         "LEFT JOIN ranked peak ON peak.puuid = a.puuid AND peak.height = 1 "
         "LEFT JOIN tiers peak_tier ON peak_tier.tier_id = peak.tier_id "
         "LEFT JOIN levelled ON levelled.puuid = a.puuid AND levelled.recency = 1 "
-        "WHERE (:puuid IS NULL OR a.puuid = :puuid) "
+        f"WHERE 1 = 1 {accounts}"
         "ORDER BY a.name",
-        {"puuid": puuid, "season": season},
+        {"season": season, **params},
     )
     return cursor.fetchall()

@@ -166,12 +166,13 @@ python report.py
 python report.py --split agent
 python report.py --split map
 python report.py --account "donner kebab#bossm"
+python report.py --account "donner kebab#bossm" --account "the alchemist#fmab"
 python report.py --queue competitive
 python report.py --season e11a5
 python report.py --season latest
 ```
 
-Reads the local database only and makes no API calls. Without `--season` every act is combined. The headline view also prints each account's current rank, peak rank and level, for the act chosen.
+Reads the local database only and makes no API calls. Without `--season` every act is combined. Repeating `--account` combines exactly those accounts, still counting a match they played together once; without it, every account is combined. The headline view also prints each account's current rank, peak rank and level, for the act chosen.
 
 ### Rebuild from the archive
 
@@ -200,7 +201,7 @@ curl -s https://valstats-api.ixng.workers.dev/stats/combined | grep -E 'season|m
 
 ## Tests and CI
 
-51 tests, run by GitHub Actions on every push and every pull request along with
+70 tests, run by GitHub Actions on every push and every pull request along with
 `ruff` and `black --check`.
 
 ```bash
@@ -210,11 +211,12 @@ pytest -v
 | File | Tests | What it covers |
 |---|---|---|
 | `tests/test_config.py` | 13 | Every way a config file can be malformed |
-| `tests/test_db.py` | 17 | The per-match counting rule, the queue and act filters, rank and peak rank, idempotency, the split allowlist, the foreign key pragma |
+| `tests/test_db.py` | 27 | The per-match counting rule, choosing any subset of accounts, the queue and act filters, rank and peak rank, idempotency, the split allowlist, the foreign key pragma |
+| `tests/test_ingest.py` | 4 | First bloods: the earliest kill in each round, whatever order the API lists them in, with ties going to the kill listed first |
 | `tests/test_stats.py` | 8 | The six formulas against figures worked out by hand, that no rounding happens, and the zero-denominator cases |
-| `tests/test_rebuild.py` | 4 | That the archive reproduces the database, fills a new column, and that a changed value is caught |
+| `tests/test_rebuild.py` | 5 | That the archive reproduces the database, fills a new column, and that a changed value is caught |
 | `tests/test_export.py` | 6 | What gets published per act, that ranks are never combined, and that the export loads into the Worker's schema |
-| `tests/test_report.py` | 3 | Rounding at display, including that a delta rounding to zero prints without a minus sign |
+| `tests/test_report.py` | 7 | Rounding at display, including that a delta rounding to zero prints without a minus sign, and choosing accounts with `--account` |
 
 The tests need no database and no API key. The config tests read fixtures committed to the repository, and the database tests build their own in-memory data base from the real schema, so that no cross-test contamination can happen.
 
@@ -302,6 +304,10 @@ The key decisions I had to make during this project listed as bullet points:
 **Config errors are typed whether retrying can help or not -** Errors such as a 404 error on a Riot ID is a permanent issue and needs the config fixed, so it raises immediately and that account is skipped while the rest continue. A 429 or a 5xx error is transient, so it is retried without doubling backoff. A rejected key stops the whole run, since every remaining request will fail without a valid API key.
 
 **Rate limiting reads the server's own counters rather than only pacing -**The free tier for the API allows 30 requests per minute, and a nice feature I found is that the API reports the remaining quota and the seconds until that window resets on every response. The current client spaces requests 2.2 seconds apart, which is 27 a minute rather than exactly 30 to allow breathing space for each request. Additionally, it waits for the however long the `Retry-After` header states before making another request.
+
+**No extra indexes yet, chosen by measurement -** I ran `EXPLAIN QUERY PLAN` and timed every query the code runs on the real 647 matches. An index on `performances(puuid)` made the every-act views about 1 ms faster, but SQLite then started the per-act queries from it, reading an account's rows across every act and discarding most of them, which nearly doubled the export (59 ms to 107 ms). Indexes on `matches(season)`, `matches(queue_id, season)` and `matches(started_at)` were unused or made no difference. So none were added. `performances(puuid)` should pay off once many users' matches make one account a small slice of the table, so it gets measured again then.
+
+**Planner statistics are refreshed after every write -** `ANALYZE` stores row counts so SQLite picks a sensible order to join the tables in. It is the biggest single speed-up in the project: run at the end of `ingest.py` and `rebuild.py`, it took the export from 326 ms to 59 ms on the same data. Ranking only the tracked accounts in `standings`, instead of all ten players and then discarding nine, took it from about 390 ms to 326 ms, and together with a freshly rebuilt file the export is now 34 ms.
 
 ---
 
