@@ -231,12 +231,32 @@ def test_seasons_are_ordered_by_when_they_were_played(conn):
 
 
 def test_damage_received_is_summed_per_appearance(conn):
-    add_match(conn, "match-shared", [(ME, {}), (MATE, {"damage_received": 1000})])
+    add_match(conn, "match-shared", [(ME, {}), (MATE, {"damage_received_enemy": 1000})])
 
     totals = db.headline_stats(conn)
 
-    assert totals["damage_received"] == 3600
-    assert totals["damage"] == 6000
+    assert totals["damage_received"] == 3500
+    assert totals["damage"] == 5800
+
+
+def test_damage_is_enemy_only_not_the_apis_dealt(conn):
+    """ADR and DDΔ read the enemy-only sums, which is what Tracker.gg shows."""
+    add_match(conn, "match-1", [(ME, {"damage_dealt": 9999, "damage_received": 9999})])
+
+    totals = db.headline_stats(conn)
+
+    assert totals["damage"] == 2900
+    assert totals["damage_received"] == 2500
+
+
+def test_round_figures_are_summed_per_appearance(conn):
+    add_match(conn, "match-shared", [(ME, {"aces": 1}), (MATE, {"kast_rounds": 10})])
+
+    totals = db.headline_stats(conn)
+
+    assert totals["kast_rounds"] == 24
+    assert totals["aces"] == 1
+    assert totals["flawless_rounds"] == 2
 
 
 # ----------------------------------------------------------------------------
@@ -316,6 +336,99 @@ def test_an_account_with_no_matches_still_gets_a_row(conn):
     assert rows["me"]["current_tier"] == "Diamond 2"
     assert rows["mate"]["current_tier"] is None
     assert rows["mate"]["level"] is None
+
+
+# ----------------------------------------------------------------------------
+# Attack and defence
+# ----------------------------------------------------------------------------
+
+
+def add_rounds(conn, match_id, rounds, puuid=ME):
+    """Store rounds of one match: (attacking team, winning team, kills) each."""
+    db.insert_rounds(
+        conn,
+        [
+            {
+                "match_id": match_id,
+                "round_number": number,
+                "winning_team": winner,
+                "result": "Elimination",
+                "ceremony": None,
+                "attacking_team": attacker,
+                "planted": 0,
+                "plant_site": None,
+                "defused": 0,
+            }
+            for number, (attacker, winner, _) in enumerate(rounds)
+        ],
+    )
+    db.insert_round_performances(
+        conn,
+        [
+            {
+                "match_id": match_id,
+                "round_number": number,
+                "puuid": puuid,
+                "score": 200,
+                "kills": kills,
+                "deaths": 1,
+                "assists": 0,
+                "headshots": 1,
+                "bodyshots": 3,
+                "legshots": 0,
+                "damage_enemy": 150,
+                "damage_received_enemy": 100,
+                "survived": 0,
+                "traded": 0,
+                "kast": int(kills > 0),
+                "ace": 0,
+                "loadout_value": 3900,
+                "was_afk": 0,
+            }
+            for number, (_, _, kills) in enumerate(rounds)
+        ],
+    )
+    conn.commit()
+
+
+def test_side_stats_splits_rounds_by_who_attacked(conn):
+    """ME is on Blue: attacking in round 0 and won, defending in rounds 1 and 2."""
+    add_match(conn, "match-1", [(ME, {})])
+    add_rounds(
+        conn, "match-1", [("Blue", "Blue", 2), ("Red", "Red", 0), ("Red", "Blue", 1)]
+    )
+
+    sides = {row["side"]: row for row in db.side_stats(conn)}
+
+    assert sides["attack"]["kills"] == 2
+    assert sides["attack"]["rounds"] == 1
+    assert sides["attack"]["rounds_won"] == 1
+    assert sides["defence"]["kills"] == 1
+    assert sides["defence"]["rounds"] == 2
+    assert sides["defence"]["rounds_won"] == 1
+
+
+def test_side_stats_leaves_out_rounds_with_no_known_side(conn):
+    add_match(conn, "match-1", [(ME, {})])
+    add_rounds(conn, "match-1", [("Blue", "Blue", 2), (None, "Blue", 5)])
+
+    sides = {row["side"]: row for row in db.side_stats(conn)}
+
+    assert sides["attack"]["kills"] == 2
+    assert list(sides) == ["attack"]
+
+
+def test_side_stats_takes_the_same_filters(conn):
+    add_match(conn, "match-comp", [(ME, {})])
+    add_rounds(conn, "match-comp", [("Blue", "Blue", 2)])
+    add_match(conn, "match-dm", [(ME, {})], queue_id="deathmatch")
+    add_rounds(conn, "match-dm", [("Blue", "Blue", 9)])
+
+    (attack,) = db.side_stats(conn)
+
+    assert attack["kills"] == 2
+    assert db.side_stats(conn, [MATE]) == []
+    assert db.side_stats(conn, season="e9a1") == []
 
 
 # ----------------------------------------------------------------------------

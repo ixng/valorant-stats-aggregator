@@ -27,7 +27,10 @@ def heading(first_column):
         f"{'acs':>6} "
         f"{'adr':>6} "
         f"{'ddΔ':>6} "
-        f"{'hs%':>5}"
+        f"{'kast%':>6} "
+        f"{'hs%':>5} "
+        f"{'aces':>4} "
+        f"{'flaw':>4}"
     )
 
 
@@ -59,6 +62,40 @@ def format_row(label, totals):
         f"{_cell(derived['acs'], 6, 1)} "
         f"{_cell(derived['adr'], 6, 1)} "
         f"{_cell(derived['dd_delta'], 6, 1)} "
+        f"{_cell(derived['kast'], 6, 1)} "
+        f"{_cell(derived['hs_percent'], 5, 1)} "
+        f"{totals['aces']:>4} "
+        f"{totals['flawless_rounds']:>4}"
+    )
+
+
+SIDE_HEADING = (
+    f"{'side':{LABEL_WIDTH}} "
+    f"{'rounds':>7} "
+    f"{'won':>5} "
+    f"{'rnd%':>6} "
+    f"{'k/d':>5} "
+    f"{'acs':>6} "
+    f"{'adr':>6} "
+    f"{'ddΔ':>6} "
+    f"{'kast%':>6} "
+    f"{'hs%':>5}"
+)
+
+
+def format_side(totals):
+    """Return one line for one side's round totals from db.side_stats."""
+    derived = stats.derive_side(totals)
+    return (
+        f"{totals['side']:{LABEL_WIDTH}} "
+        f"{totals['rounds']:>7} "
+        f"{totals['rounds_won']:>5} "
+        f"{_cell(derived['round_win_rate'], 6, 1)} "
+        f"{_cell(derived['kd'], 5, 2)} "
+        f"{_cell(derived['acs'], 6, 1)} "
+        f"{_cell(derived['adr'], 6, 1)} "
+        f"{_cell(derived['dd_delta'], 6, 1)} "
+        f"{_cell(derived['kast'], 6, 1)} "
         f"{_cell(derived['hs_percent'], 5, 1)}"
     )
 
@@ -81,8 +118,8 @@ def parse_args(argv=None):
 
     parser.add_argument(
         "--split",
-        choices=sorted(db.SPLITS),
-        help="break the totals down by either agent or by map",
+        choices=sorted(db.SPLITS) + ["side"],
+        help="break the totals down by agent, by map, or by attack and defence",
     )
     parser.add_argument(
         "--account",
@@ -146,6 +183,16 @@ def print_split(conn, split, puuids, queue_id, season):
             "matches counts games in which that agent was played, "
             "so these rows total more than the headline"
         )
+
+
+def print_sides(conn, puuids, queue_id, season):
+    """Print attack and defence. Every figure is per round, not per match."""
+    print(SIDE_HEADING)
+    for row in db.side_stats(conn, puuids, queue_id, season):
+        print(format_side(row))
+    print()
+    print("rounds a chosen account played count once each, so two of them in")
+    print("one round count it twice, as rounds do in the headline")
 
 
 # ----------------------------------------------------------------------------
@@ -215,7 +262,9 @@ def main(argv=None):
 
         chosen = f"{len(accounts)} of {len(stored)} accounts"
         print(f"{args.queue}, {season or 'every act'}, {chosen}")
-        if args.split:
+        if args.split == "side":
+            print_sides(conn, puuids, args.queue, season)
+        elif args.split:
             print_split(conn, args.split, puuids, args.queue, season)
         else:
             print_headline(conn, accounts, args.queue, season)

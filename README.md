@@ -165,6 +165,7 @@ python report.py
 ```bash
 python report.py --split agent
 python report.py --split map
+python report.py --split side
 python report.py --account "donner kebab#bossm"
 python report.py --account "donner kebab#bossm" --account "the alchemist#fmab"
 python report.py --queue competitive
@@ -201,7 +202,7 @@ curl -s https://valstats-api.ixng.workers.dev/stats/combined | grep -E 'season|m
 
 ## Tests and CI
 
-70 tests, run by GitHub Actions on every push and every pull request along with
+87 tests, run by GitHub Actions on every push and every pull request along with
 `ruff` and `black --check`.
 
 ```bash
@@ -211,9 +212,9 @@ pytest -v
 | File | Tests | What it covers |
 |---|---|---|
 | `tests/test_config.py` | 13 | Every way a config file can be malformed |
-| `tests/test_db.py` | 27 | The per-match counting rule, choosing any subset of accounts, the queue and act filters, rank and peak rank, idempotency, the split allowlist, the foreign key pragma |
-| `tests/test_ingest.py` | 4 | First bloods: the earliest kill in each round, whatever order the API lists them in, with ties going to the kill listed first |
-| `tests/test_stats.py` | 8 | The six formulas against figures worked out by hand, that no rounding happens, and the zero-denominator cases |
+| `tests/test_db.py` | 32 | The per-match counting rule, choosing any subset of accounts, enemy-only damage, attack and defence, the queue and act filters, rank and peak rank, idempotency, the split allowlist, the foreign key pragma |
+| `tests/test_ingest.py` | 14 | First bloods, and the round analysis: KAST and the trade window, enemy-only kills and damage, aces, flawless rounds, surrendered rounds, and which side attacked |
+| `tests/test_stats.py` | 10 | The formulas, per match and per side, against figures worked out by hand, that no rounding happens, and the zero-denominator cases |
 | `tests/test_rebuild.py` | 5 | That the archive reproduces the database, fills a new column, and that a changed value is caught |
 | `tests/test_export.py` | 6 | What gets published per act, that ranks are never combined, and that the export loads into the Worker's schema |
 | `tests/test_report.py` | 7 | Rounding at display, including that a delta rounding to zero prints without a minus sign, and choosing accounts with `--account` |
@@ -305,6 +306,8 @@ The key decisions I had to make during this project listed as bullet points:
 
 **Rate limiting reads the server's own counters rather than only pacing -**The free tier for the API allows 30 requests per minute, and a nice feature I found is that the API reports the remaining quota and the seconds until that window resets on every response. The current client spaces requests 2.2 seconds apart, which is 27 a minute rather than exactly 30 to allow breathing space for each request. Additionally, it waits for the however long the `Retry-After` header states before making another request.
 
+**Round-level facts are stored, and summed onto each match row too -** `rounds` and `round_performances` hold one row per round and per player per round, from which KAST, aces, flawless rounds and the attack/defence split come. Their per-match sums are also stored on `performances`, so the headline queries still read one row per appearance and never multiply a match by its rounds; a check across every account and act confirms the two agree exactly. Surrendered rounds are not stored, since the API lists forfeited rounds that were never played. Which team attacked is inferred from plants and the half-time swap, because the API only started recording it in late 2026; the rule agrees with every plant and every recorded side in all 493 competitive matches.
+
 **No extra indexes yet, chosen by measurement -** I ran `EXPLAIN QUERY PLAN` and timed every query the code runs on the real 647 matches. An index on `performances(puuid)` made the every-act views about 1 ms faster, but SQLite then started the per-act queries from it, reading an account's rows across every act and discarding most of them, which nearly doubled the export (59 ms to 107 ms). Indexes on `matches(season)`, `matches(queue_id, season)` and `matches(started_at)` were unused or made no difference. So none were added. `performances(puuid)` should pay off once many users' matches make one account a small slice of the table, so it gets measured again then.
 
 **Planner statistics are refreshed after every write -** `ANALYZE` stores row counts so SQLite picks a sensible order to join the tables in. It is the biggest single speed-up in the project: run at the end of `ingest.py` and `rebuild.py`, it took the export from 326 ms to 59 ms on the same data. Ranking only the tracked accounts in `standings`, instead of all ten players and then discarding nine, took it from about 390 ms to 326 ms, and together with a freshly rebuilt file the export is now 34 ms.
@@ -323,13 +326,13 @@ The aggregation was checked against Tracker.gg for one account over one act, ten
 | K/D | 0.97 | 0.97 |
 | ACS | 194.1 | 194.1 |
 | headshot % | 21.8% | 21.8% |
-| ADR | 129.7 | 129.4 |
+| ADR | 129.4 | 129.4 |
 
-Six of the seven agree exactly. ADR differs by 0.3.
+All seven agree exactly.
 
-The cause is damage accounting rather than arithmetic. ACS divides by the same round count and agrees to the decimal, so the denominator is right and the difference is in the damage total. Summing the round-by-round damage events in the archived responses shows that the match-level `damage.dealt` field counts damage dealt to teammates: across the 50 archived matches it totals 129,192 against 128,825 for enemy damage alone, 0.285% higher. The observed ADR gap is 0.24%, the same direction and close to the same size. Tracker appears to count enemy damage only.
+ADR used to read 129.7, 0.3 high. ACS divides by the same round count and agreed to the decimal, so the difference had to be in the damage total. The API's match-level `damage.dealt` is not enemy damage: across every competitive player-match in the archive it equals enemy plus teammate damage in 88% of cases, and in another 8% it also includes damage players did to themselves. Tracker counts enemy damage only. ADR and DDΔ are now summed from each round's damage events, counting hits on the other team only, which gives 129.43 for this slice, 129.4 at display.
 
-An extra 367 damage over those 50 matches is still unexplained, which is 0.03%. The archive holds 50 of that account's 184 matches, so it cannot be settled from what is stored.
+An earlier check covered only the 50 matches archived at the time and left 0.03% unexplained; with all 10 matches of this slice archived, nothing is left over. The API also reports `behavior.friendly_fire.outgoing`, which would have measured the difference directly, but it is 0 for every player in every stored match.
 
 ---
 

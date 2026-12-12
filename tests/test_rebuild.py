@@ -51,7 +51,40 @@ def api_match(match_id, season, kills):
             {"team_id": "Blue", "rounds": {"won": 13, "lost": 7}, "won": True},
             {"team_id": "Red", "rounds": {"won": 7, "lost": 13}, "won": False},
         ],
-        "kills": [{"round": 0, "time_in_round_in_ms": 900, "killer": {"puuid": ME}}],
+        "rounds": [
+            {
+                "result": "Elimination",
+                "winning_team": "Blue",
+                "ceremony": "CeremonyDefault",
+                "plant": None,
+                "defuse": None,
+                "stats": [
+                    {
+                        "player": {"puuid": puuid},
+                        "stats": {
+                            "score": 200,
+                            "kills": int(puuid == ME),
+                            "headshots": 1,
+                            "bodyshots": 0,
+                            "legshots": 0,
+                        },
+                        "damage_events": [{"player": {"puuid": target}, "damage": 150}],
+                        "economy": {"loadout_value": 3900},
+                        "was_afk": False,
+                    }
+                    for puuid, target in ((ME, STRANGER), (STRANGER, ME))
+                ],
+            }
+        ],
+        "kills": [
+            {
+                "round": 0,
+                "time_in_round_in_ms": 900,
+                "killer": {"puuid": ME},
+                "victim": {"puuid": STRANGER},
+                "assistants": [],
+            }
+        ],
     }
 
 
