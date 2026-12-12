@@ -20,6 +20,7 @@ BASELINE = {
     "rounds": 20,
     "damage": 3000,
     "damage_received": 2600,
+    "kast_rounds": 14,
     "headshots": 25,
     "bodyshots": 70,
     "legshots": 5,
@@ -46,6 +47,7 @@ def test_derive_computes_every_ratio():
         "acs": 200.0,
         "adr": 150.0,
         "dd_delta": 20.0,
+        "kast": 70.0,
         "hs_percent": 25.0,
     }
 
@@ -58,6 +60,7 @@ def test_derive_keeps_full_precision():
         "acs": 4001 / 21,
         "adr": 3001 / 21,
         "dd_delta": (3001 - 2602) / 21,
+        "kast": 100 * 15 / 21,
         "hs_percent": 100 * 25 / (25 + 70 + 6),
     }
     result = stats.derive(
@@ -70,6 +73,7 @@ def test_derive_keeps_full_precision():
             rounds=21,
             damage=3001,
             damage_received=2602,
+            kast_rounds=15,
             headshots=25,
             bodyshots=70,
             legshots=6,
@@ -108,6 +112,7 @@ EMPTY = {
     "rounds": None,
     "damage": None,
     "damage_received": None,
+    "kast_rounds": None,
     "headshots": None,
     "bodyshots": None,
     "legshots": None,
@@ -146,3 +151,44 @@ def test_one_undefined_ratio_does_not_poison_the_row(affected, overrides):
     # other one is. A failure prints both lists, naming the extra keys.
     undefined = [key for key, value in result.items() if value is None]
     assert undefined == [affected]
+
+
+# ----------------------------------------------------------------------------
+# Attack and defence
+# ----------------------------------------------------------------------------
+
+SIDE = {
+    "side": "attack",
+    "rounds": 40,
+    "rounds_won": 22,
+    "kills": 30,
+    "deaths": 25,
+    "score": 8000,
+    "damage": 5600,
+    "damage_received": 5200,
+    "kast_rounds": 28,
+    "headshots": 25,
+    "bodyshots": 70,
+    "legshots": 5,
+}
+
+
+def test_derive_side_is_per_round():
+    assert stats.derive_side(SIDE) == {
+        "rounds": 40,
+        "round_win_rate": 55.0,
+        "kd": 1.2,
+        "acs": 200.0,
+        "adr": 140.0,
+        "dd_delta": 10.0,
+        "kast": 70.0,
+        "hs_percent": 25.0,
+    }
+
+
+def test_derive_side_with_no_rounds_gives_no_ratios():
+    result = stats.derive_side({**SIDE, "rounds": 0})
+
+    assert [key for key, value in result.items() if value is None] == list(
+        stats.SIDE_RATIOS
+    )

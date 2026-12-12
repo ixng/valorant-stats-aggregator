@@ -48,3 +48,210 @@ def test_first_bloods_are_counted_once_per_round():
 
 def test_a_match_with_no_kills_has_no_first_bloods():
     assert ingest.first_bloods({"kills": []}) == {}
+
+
+# ----------------------------------------------------------------------------
+# Rounds
+# ----------------------------------------------------------------------------
+
+BLUE = ["blue-1", "blue-2"]
+RED = ["red-1", "red-2"]
+
+
+def death(round_number, time_ms, killer, victim, assistants=()):
+    return {
+        "round": round_number,
+        "time_in_round_in_ms": time_ms,
+        "killer": {"puuid": killer},
+        "victim": {"puuid": victim},
+        "assistants": [{"puuid": puuid} for puuid in assistants],
+    }
+
+
+def a_round(damage=(), plant_by=None, winner="Blue", result="Elimination"):
+    """One round in the API's shape. damage is (dealer, target, amount) triples."""
+    return {
+        "result": result,
+        "winning_team": winner,
+        "ceremony": "CeremonyDefault",
+        "winning_team_role": None,
+        "plant": {"player": {"puuid": plant_by}, "site": "A"} if plant_by else None,
+        "defuse": None,
+        "stats": [
+            {
+                "player": {"puuid": puuid},
+                "stats": {
+                    "score": 100,
+                    "kills": 0,
+                    "headshots": 0,
+                    "bodyshots": 0,
+                    "legshots": 0,
+                },
+                "damage_events": [
+                    {"player": {"puuid": target}, "damage": amount}
+                    for dealer, target, amount in damage
+                    if dealer == puuid
+                ],
+                "economy": {"loadout_value": 3900},
+                "was_afk": False,
+            }
+            for puuid in BLUE + RED
+        ],
+    }
+
+
+def a_match(rounds, kills, queue="competitive"):
+    return {
+        "metadata": {
+            "match_id": "match-1",
+            "queue": {"id": queue, "name": queue.title()},
+        },
+        "players": [{"puuid": p, "team_id": "Blue"} for p in BLUE]
+        + [{"puuid": p, "team_id": "Red"} for p in RED],
+        "teams": [{"team_id": "Blue"}, {"team_id": "Red"}],
+        "rounds": rounds,
+        "kills": kills,
+    }
+
+
+def players_in(match):
+    """round_facts' player rows, keyed by (round, puuid)."""
+    _, rows = ingest.round_facts(match)
+    return {(row["round_number"], row["puuid"]): row for row in rows}
+
+
+def test_kast_counts_a_kill_an_assist_a_survival_or_a_trade():
+    """blue-1 kills, blue-2 assists and dies, red-1 is traded, red-2 survives."""
+    match = a_match(
+        [a_round()],
+        [
+            death(0, 10_000, "red-1", "blue-2"),
+            death(0, 11_000, "blue-1", "red-1", assistants=["blue-2"]),
+        ],
+    )
+
+    rows = players_in(match)
+
+    assert {p: rows[(0, p)]["kast"] for p in BLUE + RED} == dict.fromkeys(BLUE + RED, 1)
+    assert rows[(0, "blue-2")]["traded"] == 1
+    assert rows[(0, "red-1")]["survived"] == 0
+    assert rows[(0, "red-1")]["traded"] == 0
+
+
+def test_a_trade_must_come_within_the_window():
+    late = ingest.TRADE_WINDOW_MS + 1
+    match = a_match(
+        [a_round()],
+        [
+            death(0, 10_000, "red-1", "blue-2"),
+            death(0, 10_000 + late, "blue-1", "red-1"),
+        ],
+    )
+
+    blue_2 = players_in(match)[(0, "blue-2")]
+
+    assert blue_2["traded"] == 0
+    assert blue_2["kast"] == 0
+
+
+def test_kills_count_enemies_only_and_deaths_count_every_death():
+    """A self-kill is no kill, and a revived player who dies again died twice."""
+    match = a_match(
+        [a_round()],
+        [
+            death(0, 5_000, "red-1", "red-1"),
+            death(0, 6_000, "blue-1", "red-2"),
+            death(0, 9_000, "blue-1", "red-2"),
+        ],
+    )
+
+    rows = players_in(match)
+
+    assert rows[(0, "red-1")]["kills"] == 0
+    assert rows[(0, "red-1")]["deaths"] == 1
+    assert rows[(0, "blue-1")]["kills"] == 2
+    assert rows[(0, "red-2")]["deaths"] == 2
+
+
+def test_damage_is_enemy_only():
+    match = a_match(
+        [a_round(damage=[("blue-1", "red-1", 140), ("blue-1", "blue-2", 30)])], []
+    )
+
+    rows = players_in(match)
+
+    assert rows[(0, "blue-1")]["damage_enemy"] == 140
+    assert rows[(0, "red-1")]["damage_received_enemy"] == 140
+    assert rows[(0, "blue-2")]["damage_received_enemy"] == 0
+
+
+def test_an_ace_is_every_enemy_killed_by_one_player():
+    match = a_match(
+        [a_round(), a_round()],
+        [
+            death(0, 1_000, "blue-1", "red-1"),
+            death(0, 2_000, "blue-1", "red-2"),
+            death(1, 1_000, "blue-1", "red-1"),
+            death(1, 2_000, "blue-2", "red-2"),
+        ],
+    )
+
+    rows = players_in(match)
+
+    assert rows[(0, "blue-1")]["ace"] == 1
+    assert rows[(1, "blue-1")]["ace"] == 0
+
+
+def test_surrendered_rounds_are_not_stored():
+    """Never played; counted, every player would survive them."""
+    match = a_match([a_round(), a_round(result="Surrendered")], [])
+
+    rounds, rows = ingest.round_facts(match)
+
+    assert [r["round_number"] for r in rounds] == [0]
+    assert {row["round_number"] for row in rows} == {0}
+
+
+def test_flawless_is_a_round_won_without_losing_anyone():
+    match = a_match(
+        [a_round(winner="Blue"), a_round(winner="Blue")],
+        [
+            death(0, 1_000, "blue-1", "red-1"),
+            death(1, 1_000, "red-1", "blue-2"),
+        ],
+    )
+    rounds, rows = ingest.round_facts(match)
+
+    sums = ingest.round_sums(match, rows, rounds)
+
+    assert sums["blue-1"]["flawless_rounds"] == 1
+    assert sums["red-1"]["flawless_rounds"] == 0
+
+
+def test_sides_swap_at_half_time_and_alternate_in_overtime():
+    """One Red plant in round 3 fixes every round, including overtime."""
+    rounds = [a_round() for _ in range(26)]
+    rounds[3] = a_round(plant_by="red-1")
+
+    sides = ingest.attacking_teams(a_match(rounds, []))
+
+    assert sides[0] == sides[11] == "Red"
+    assert sides[12] == sides[23] == "Blue"
+    assert sides[24] == "Red"
+    assert sides[25] == "Blue"
+
+
+def test_sides_are_unknown_without_evidence_or_when_it_disagrees():
+    no_plants = a_match([a_round() for _ in range(13)], [])
+    conflicting = [a_round() for _ in range(13)]
+    conflicting[0] = a_round(plant_by="red-1")
+    conflicting[1] = a_round(plant_by="blue-1")
+
+    assert ingest.attacking_teams(no_plants) == {}
+    assert ingest.attacking_teams(a_match(conflicting, [])) == {}
+
+
+def test_sides_are_not_guessed_for_other_queues():
+    rounds = [a_round(plant_by="red-1")]
+
+    assert ingest.attacking_teams(a_match(rounds, [], queue="swiftplay")) == {}

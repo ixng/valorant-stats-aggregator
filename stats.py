@@ -1,5 +1,5 @@
 # Named once so the no-data branch below cannot drift from the normal one.
-RATIOS = ("win_rate", "kd", "acs", "adr", "dd_delta", "hs_percent")
+RATIOS = ("win_rate", "kd", "acs", "adr", "dd_delta", "kast", "hs_percent")
 
 
 def _ratio(numerator, denominator):
@@ -26,5 +26,32 @@ def derive(totals):
         "dd_delta": _ratio(
             totals["damage"] - totals["damage_received"], totals["rounds"]
         ),
+        "kast": _ratio(100 * totals["kast_rounds"], totals["rounds"]),
+        "hs_percent": _ratio(100 * totals["headshots"], shots),
+    }
+
+
+SIDE_RATIOS = ("round_win_rate", "kd", "acs", "adr", "dd_delta", "kast", "hs_percent")
+
+
+def derive_side(totals):
+    """Turn one side's round totals from db.side_stats into rates.
+
+    Every rate is per round, since a side is a set of rounds rather than of
+    matches.
+    """
+    if not totals["rounds"]:
+        return {"rounds": totals["rounds"], **{key: None for key in SIDE_RATIOS}}
+
+    shots = totals["headshots"] + totals["bodyshots"] + totals["legshots"]
+    rounds = totals["rounds"]
+    return {
+        "rounds": rounds,
+        "round_win_rate": _ratio(100 * totals["rounds_won"], rounds),
+        "kd": _ratio(totals["kills"], totals["deaths"]),
+        "acs": _ratio(totals["score"], rounds),
+        "adr": _ratio(totals["damage"], rounds),
+        "dd_delta": _ratio(totals["damage"] - totals["damage_received"], rounds),
+        "kast": _ratio(100 * totals["kast_rounds"], rounds),
         "hs_percent": _ratio(100 * totals["headshots"], shots),
     }

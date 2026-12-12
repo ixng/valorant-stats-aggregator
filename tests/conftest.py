@@ -20,6 +20,11 @@ STATS = {
     "legshots": 5,
     "damage_dealt": 3000,
     "damage_received": 2600,
+    "damage_enemy": 2900,
+    "damage_received_enemy": 2500,
+    "kast_rounds": 14,
+    "aces": 0,
+    "flawless_rounds": 1,
     "account_level": 200,
     "tier_id": 19,
 }

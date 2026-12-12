@@ -41,6 +41,8 @@ TABLES = (
     "match_archives",
     "teams",
     "performances",
+    "rounds",
+    "round_performances",
 )
 
 

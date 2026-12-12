@@ -44,6 +44,8 @@ def create_tables(conn):
     create_queues_table(conn)
     create_teams_table(conn)
     create_tiers_table(conn)
+    create_rounds_table(conn)
+    create_round_performances_table(conn)
 
 
 def create_accounts_table(conn):
@@ -149,10 +151,78 @@ def create_performances_table(conn):
         "legshots INTEGER NOT NULL,"
         "damage_dealt INTEGER NOT NULL,"
         "damage_received INTEGER NOT NULL,"
+        "damage_enemy INTEGER NOT NULL,"
+        "damage_received_enemy INTEGER NOT NULL,"
+        "kast_rounds INTEGER NOT NULL,"
+        "aces INTEGER NOT NULL,"
+        "flawless_rounds INTEGER NOT NULL,"
         "account_level INTEGER NOT NULL,"
         "tier_id INTEGER NOT NULL REFERENCES tiers(tier_id),"
         "PRIMARY KEY (match_id,puuid),"
         "FOREIGN KEY (match_id,team_id) REFERENCES teams(match_id,team_id))"
+    )
+    conn.commit()
+
+
+def create_rounds_table(conn):
+    """One row per round played. Surrendered rounds are not stored: see ingest.SURRENDERED.
+
+    attacking_team is NULL where the side could not be worked out, which is
+    every queue not played in halves of twelve.
+    """
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS rounds "
+        "(match_id TEXT NOT NULL REFERENCES matches(match_id), "
+        "round_number INTEGER NOT NULL, "
+        "winning_team TEXT, "
+        "result TEXT, "
+        "ceremony TEXT, "
+        "attacking_team TEXT, "
+        "planted INTEGER NOT NULL, "
+        "plant_site TEXT, "
+        "defused INTEGER NOT NULL, "
+        "PRIMARY KEY (match_id, round_number)) WITHOUT ROWID"
+    )
+    conn.commit()
+
+
+def create_round_performances_table(conn):
+    """One row per player per round played.
+
+    The match-level sums of these columns are also stored on performances, so
+    the headline queries keep one row per appearance and never multiply a
+    match by its rounds. This table is the detail behind them, and what
+    side_stats reads.
+
+    WITHOUT ROWID stores the table as its primary key, so the two long text
+    ids in every row are kept once rather than again in a separate index. On
+    the real data that halves the table, about 10 MB of a 45 MB file. SQLite
+    syntax: PostgreSQL has no rowid, so 2.6 drops the clause.
+    """
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS round_performances "
+        "(match_id TEXT NOT NULL, "
+        "round_number INTEGER NOT NULL, "
+        "puuid TEXT NOT NULL, "
+        "score INTEGER NOT NULL, "
+        "kills INTEGER NOT NULL, "
+        "deaths INTEGER NOT NULL, "
+        "assists INTEGER NOT NULL, "
+        "headshots INTEGER NOT NULL, "
+        "bodyshots INTEGER NOT NULL, "
+        "legshots INTEGER NOT NULL, "
+        "damage_enemy INTEGER NOT NULL, "
+        "damage_received_enemy INTEGER NOT NULL, "
+        "survived INTEGER NOT NULL, "
+        "traded INTEGER NOT NULL, "
+        "kast INTEGER NOT NULL, "
+        "ace INTEGER NOT NULL, "
+        "loadout_value INTEGER, "
+        "was_afk INTEGER NOT NULL, "
+        "PRIMARY KEY (match_id, round_number, puuid), "
+        "FOREIGN KEY (match_id, round_number) REFERENCES rounds(match_id, round_number), "
+        "FOREIGN KEY (match_id, puuid) REFERENCES performances(match_id, puuid)) "
+        "WITHOUT ROWID"
     )
     conn.commit()
 
@@ -282,11 +352,65 @@ def insert_teams(conn, rows):
 def insert_performances(conn, rows):
     """Insert the player rows for one match. Skips any already stored."""
     conn.executemany(
-        "INSERT INTO performances (match_id, puuid, team_id, agent_id, score, kills, deaths, assists, first_bloods, headshots, bodyshots, legshots, damage_dealt, damage_received, account_level, tier_id) "
-        "VALUES (:match_id, :puuid, :team_id, :agent_id, :score, :kills, :deaths, :assists, :first_bloods, :headshots, :bodyshots, :legshots, :damage_dealt, :damage_received, :account_level, :tier_id) "
+        "INSERT INTO performances (match_id, puuid, team_id, agent_id, score, kills, deaths, assists, first_bloods, headshots, bodyshots, legshots, damage_dealt, damage_received, damage_enemy, damage_received_enemy, kast_rounds, aces, flawless_rounds, account_level, tier_id) "
+        "VALUES (:match_id, :puuid, :team_id, :agent_id, :score, :kills, :deaths, :assists, :first_bloods, :headshots, :bodyshots, :legshots, :damage_dealt, :damage_received, :damage_enemy, :damage_received_enemy, :kast_rounds, :aces, :flawless_rounds, :account_level, :tier_id) "
         "ON CONFLICT (match_id, puuid) DO NOTHING ",
         rows,
     )
+
+
+ROUND_COLUMNS = (
+    "match_id",
+    "round_number",
+    "winning_team",
+    "result",
+    "ceremony",
+    "attacking_team",
+    "planted",
+    "plant_site",
+    "defused",
+)
+
+ROUND_PERFORMANCE_COLUMNS = (
+    "match_id",
+    "round_number",
+    "puuid",
+    "score",
+    "kills",
+    "deaths",
+    "assists",
+    "headshots",
+    "bodyshots",
+    "legshots",
+    "damage_enemy",
+    "damage_received_enemy",
+    "survived",
+    "traded",
+    "kast",
+    "ace",
+    "loadout_value",
+    "was_afk",
+)
+
+
+def _insert_all(conn, table, columns, keys, rows):
+    """INSERT with ON CONFLICT DO NOTHING, built from a fixed column list."""
+    names = ", ".join(columns)
+    values = ", ".join(f":{column}" for column in columns)
+    conn.executemany(
+        f"INSERT INTO {table} ({names}) VALUES ({values}) "
+        f"ON CONFLICT ({', '.join(keys)}) DO NOTHING",
+        rows,
+    )
+
+
+def insert_rounds(conn, rows):
+    _insert_all(conn, "rounds", ROUND_COLUMNS, ("match_id", "round_number"), rows)
+
+
+def insert_round_performances(conn, rows):
+    keys = ("match_id", "round_number", "puuid")
+    _insert_all(conn, "round_performances", ROUND_PERFORMANCE_COLUMNS, keys, rows)
 
 
 # ----------------------------------------------------------------------------
@@ -341,6 +465,11 @@ def account_filter(puuids, column="p.puuid"):
     return f"AND {column} IN ({placeholders}) ", params
 
 
+# damage and damage_received are enemy-only, summed from the round damage
+# events. The API's match-level damage.dealt also counts teammates and often
+# the player's own damage; enemy-only is what Tracker.gg shows, and matches it
+# to the decimal (see README, Verification). The API's figures stay stored as
+# damage_dealt and damage_received.
 TOTALS = (
     "COUNT(DISTINCT m.match_id) AS matches, "
     "COUNT(DISTINCT CASE WHEN t.won = 1 THEN m.match_id END) AS wins, "
@@ -348,8 +477,11 @@ TOTALS = (
     "SUM(p.deaths) AS deaths, "
     "SUM(p.assists) AS assists, "
     "SUM(p.score) AS score, "
-    "SUM(p.damage_dealt) AS damage, "
-    "SUM(p.damage_received) AS damage_received, "
+    "SUM(p.damage_enemy) AS damage, "
+    "SUM(p.damage_received_enemy) AS damage_received, "
+    "SUM(p.kast_rounds) AS kast_rounds, "
+    "SUM(p.aces) AS aces, "
+    "SUM(p.flawless_rounds) AS flawless_rounds, "
     "SUM(p.headshots) AS headshots, "
     "SUM(p.bodyshots) AS bodyshots, "
     "SUM(p.legshots) AS legshots, "
@@ -503,5 +635,44 @@ def standings(conn, puuids=None, season=None):
         f"WHERE 1 = 1 {accounts}"
         "ORDER BY a.name",
         {"season": season, **params},
+    )
+    return cursor.fetchall()
+
+
+def side_stats(conn, puuids=None, queue_id="competitive", season=None):
+    """Return one row of round totals for attack and one for defence.
+
+    Rounds, not matches, are the unit: a match is played on both sides. A
+    round two chosen accounts played together counts once for each, the same
+    per-appearance grain as rounds in headline_stats. Rounds whose side could
+    not be worked out are left out (see ingest.attacking_teams).
+    """
+    accounts, params = account_filter(puuids)
+    cursor = conn.execute(
+        "SELECT CASE WHEN r.attacking_team = p.team_id "
+        "THEN 'attack' ELSE 'defence' END AS side, "
+        "COUNT(*) AS rounds, "
+        "SUM(CASE WHEN r.winning_team = p.team_id THEN 1 ELSE 0 END) AS rounds_won, "
+        "SUM(rp.kills) AS kills, "
+        "SUM(rp.deaths) AS deaths, "
+        "SUM(rp.assists) AS assists, "
+        "SUM(rp.score) AS score, "
+        "SUM(rp.damage_enemy) AS damage, "
+        "SUM(rp.damage_received_enemy) AS damage_received, "
+        "SUM(rp.kast) AS kast_rounds, "
+        "SUM(rp.headshots) AS headshots, "
+        "SUM(rp.bodyshots) AS bodyshots, "
+        "SUM(rp.legshots) AS legshots "
+        "FROM round_performances rp "
+        "JOIN performances p ON (p.match_id, p.puuid) = (rp.match_id, rp.puuid) "
+        "JOIN accounts a ON a.puuid = p.puuid "
+        "JOIN matches m ON m.match_id = p.match_id "
+        "JOIN rounds r ON (r.match_id, r.round_number) = (rp.match_id, rp.round_number) "
+        "WHERE m.queue_id = :queue_id "
+        f"{accounts}"
+        "AND (:season IS NULL OR m.season = :season) "
+        "AND r.attacking_team IS NOT NULL "
+        "GROUP BY side ORDER BY side",
+        {"queue_id": queue_id, "season": season, **params},
     )
     return cursor.fetchall()

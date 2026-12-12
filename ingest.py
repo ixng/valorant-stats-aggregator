@@ -52,6 +52,235 @@ def queue_id(match_data):
     return "custom" if queue["name"] == "Custom Game" else queue["id"]
 
 
+# A death is traded when a teammate kills the killer within this long. Riot
+# does not publish a value; 3 seconds is the common convention, and it is one
+# constant so that a different window is one change and one rebuild.
+TRADE_WINDOW_MS = 3000
+
+# The API lists the rounds a surrender forfeited as extra rounds with this
+# result. They were never played, and the teams' own round counts leave them
+# out, so they are left out here too: counted, every player would "survive"
+# them and gain free KAST.
+SURRENDERED = "Surrendered"
+
+# Queues played over two halves of 12 rounds. Sides swap after round 12, and
+# overtime alternates every round starting with the first-half attackers.
+# Checked on all 493 stored competitive matches: every plant and every
+# winning_team_role the API gives agrees with this rule.
+HALVES_OF_TWELVE = ("competitive", "unrated")
+
+
+def played_rounds(match):
+    """Yield (round_number, round) for every round actually played."""
+    for number, round_data in enumerate(match["rounds"]):
+        if round_data["result"] != SURRENDERED:
+            yield number, round_data
+
+
+def attacking_teams(match):
+    """Return {round_number: team_id} of the attacking team, or {} if unknown.
+
+    The API's own winning_team_role is missing on most rounds before late 2026,
+    so the side is inferred: whoever planted was attacking, and the swap rule
+    in HALVES_OF_TWELVE gives every other round from that. Every plant and
+    every winning_team_role is used as evidence, and if they disagree, or none
+    exists, or the queue is not played in halves of twelve, the answer is {}
+    rather than a guess.
+    """
+    if queue_id(match["metadata"]) not in HALVES_OF_TWELVE:
+        return {}
+
+    team_of = {player["puuid"]: player["team_id"] for player in match["players"]}
+    teams = [team["team_id"] for team in match["teams"]]
+    if len(teams) != 2:
+        return {}
+
+    def other(team):
+        return teams[1] if team == teams[0] else teams[0]
+
+    def first_half_side(number):
+        """0 when the first-half attackers attack this round, 1 when they defend."""
+        if number < 12:
+            return 0
+        if number < 24:
+            return 1
+        return (number - 24) % 2
+
+    first_half_attackers = set()
+    for number, round_data in played_rounds(match):
+        attackers = []
+        if round_data["plant"]:
+            attackers.append(team_of[round_data["plant"]["player"]["puuid"]])
+        role = round_data.get("winning_team_role")
+        if role == "Attacker":
+            attackers.append(round_data["winning_team"])
+        elif role == "Defender":
+            attackers.append(other(round_data["winning_team"]))
+        for team in attackers:
+            first_half_attackers.add(
+                team if first_half_side(number) == 0 else other(team)
+            )
+
+    if len(first_half_attackers) != 1:
+        return {}
+    (first,) = first_half_attackers
+    return {
+        number: first if first_half_side(number) == 0 else other(first)
+        for number, _ in played_rounds(match)
+    }
+
+
+def traded(puuid, killed_at, kills, team_of):
+    """True if a teammate killed this player's killer within TRADE_WINDOW_MS.
+
+    killed_at maps each victim in the round to (time of death, killer).
+    """
+    if puuid not in killed_at:
+        return False
+    died_at, killer = killed_at[puuid]
+    return any(
+        kill["victim"]["puuid"] == killer
+        and team_of.get(kill["killer"]["puuid"]) == team_of[puuid]
+        and died_at <= kill["time_in_round_in_ms"] <= died_at + TRADE_WINDOW_MS
+        for kill in kills
+    )
+
+
+def round_facts(match):
+    """Return (round rows, round-performance rows) for one match.
+
+    Per player per round: kills, deaths and assists from the kill events,
+    damage from the damage events counting enemies only, whether the player
+    survived or was traded, the KAST flag those make, and whether the player
+    killed the whole enemy team. Surrendered rounds are skipped.
+
+    Kills count enemies only. The round stats' own kills figure also counts
+    a player killing themselves, and the API's match total does not: enemy kill
+    events reproduce the match total for all 4,930 competitive player-matches.
+
+    Deaths count every death event, revives included, since a player who died
+    did not survive the round whatever happened after. The API's match total
+    agrees in 95.8% of player-matches and is one short in the rest, mostly a
+    death in the final round. K/D keeps reading the API's total.
+    """
+    match_id = match["metadata"]["match_id"]
+    team_of = {player["puuid"]: player["team_id"] for player in match["players"]}
+    team_size = collections.Counter(team_of.values())
+    attackers = attacking_teams(match)
+
+    kills_by_round = collections.defaultdict(list)
+    for kill in match["kills"]:
+        kills_by_round[kill["round"]].append(kill)
+
+    rounds, players = [], []
+    for number, round_data in played_rounds(match):
+        kills = kills_by_round[number]
+        plant = round_data["plant"]
+        rounds.append(
+            {
+                "match_id": match_id,
+                "round_number": number,
+                "winning_team": round_data["winning_team"] or None,
+                "result": round_data["result"] or None,
+                "ceremony": round_data["ceremony"] or None,
+                "attacking_team": attackers.get(number),
+                "planted": int(plant is not None),
+                "plant_site": plant["site"] if plant else None,
+                "defused": int(round_data["defuse"] is not None),
+            }
+        )
+
+        deaths = collections.Counter()
+        enemy_kills = collections.Counter()
+        assists = collections.Counter()
+        victims = collections.defaultdict(set)
+        killed_at = {}
+        for kill in kills:
+            killer = kill["killer"]["puuid"]
+            victim = kill["victim"]["puuid"]
+            deaths[victim] += 1
+            if team_of.get(killer) != team_of.get(victim):
+                enemy_kills[killer] += 1
+                victims[killer].add(victim)
+            killed_at.setdefault(victim, (kill["time_in_round_in_ms"], killer))
+            for assistant in kill["assistants"]:
+                assists[assistant["puuid"]] += 1
+
+        dealt = collections.Counter()
+        received = collections.Counter()
+        for entry in round_data["stats"]:
+            dealer = entry["player"]["puuid"]
+            for event in entry["damage_events"]:
+                target = event["player"]["puuid"]
+                if team_of.get(target) != team_of.get(dealer):
+                    dealt[dealer] += event["damage"]
+                    received[target] += event["damage"]
+
+        for entry in round_data["stats"]:
+            puuid = entry["player"]["puuid"]
+            stats = entry["stats"]
+            survived = deaths[puuid] == 0
+            was_traded = traded(puuid, killed_at, kills, team_of)
+            enemies = sum(n for team, n in team_size.items() if team != team_of[puuid])
+            players.append(
+                {
+                    "match_id": match_id,
+                    "round_number": number,
+                    "puuid": puuid,
+                    "score": stats["score"],
+                    "kills": enemy_kills[puuid],
+                    "deaths": deaths[puuid],
+                    "assists": assists[puuid],
+                    "headshots": stats["headshots"],
+                    "bodyshots": stats["bodyshots"],
+                    "legshots": stats["legshots"],
+                    "damage_enemy": dealt[puuid],
+                    "damage_received_enemy": received[puuid],
+                    "survived": int(survived),
+                    "traded": int(was_traded),
+                    "kast": int(
+                        enemy_kills[puuid] > 0
+                        or assists[puuid] > 0
+                        or survived
+                        or was_traded
+                    ),
+                    "ace": int(enemies > 1 and len(victims[puuid]) == enemies),
+                    "loadout_value": (entry.get("economy") or {}).get("loadout_value"),
+                    "was_afk": int(bool(entry.get("was_afk"))),
+                }
+            )
+
+    return rounds, players
+
+
+def round_sums(match, round_players, rounds):
+    """Return {puuid: per-match sums of the round facts} for performance_rows.
+
+    Flawless rounds are counted per player: rounds their team won without
+    losing anyone, worked out from deaths rather than the API's ceremony, which
+    names only one ceremony per round and so hides a flawless that was also a
+    team ace.
+    """
+    team_of = {player["puuid"]: player["team_id"] for player in match["players"]}
+    team_deaths = collections.Counter()
+    for row in round_players:
+        team_deaths[(row["round_number"], team_of[row["puuid"]])] += row["deaths"]
+    winners = {row["round_number"]: row["winning_team"] for row in rounds}
+
+    sums = collections.defaultdict(collections.Counter)
+    for row in round_players:
+        total = sums[row["puuid"]]
+        total["damage_enemy"] += row["damage_enemy"]
+        total["damage_received_enemy"] += row["damage_received_enemy"]
+        total["kast_rounds"] += row["kast"]
+        total["aces"] += row["ace"]
+        team = team_of[row["puuid"]]
+        won = winners[row["round_number"]] == team
+        flawless = won and team_deaths[(row["round_number"], team)] == 0
+        total["flawless_rounds"] += int(flawless)
+    return sums
+
+
 # ----------------------------------------------------------------------------
 # One match into rows, one function per table
 # ----------------------------------------------------------------------------
@@ -149,6 +378,8 @@ def performance_rows(match):
     players = match["players"]
     list_of_players = []
     all_first_bloods = first_bloods(match)
+    rounds, round_players = round_facts(match)
+    sums = round_sums(match, round_players, rounds)
 
     for player in players:
         puuid = player["puuid"]
@@ -169,6 +400,11 @@ def performance_rows(match):
             "legshots": stats["legshots"],
             "damage_dealt": stats["damage"]["dealt"],
             "damage_received": stats["damage"]["received"],
+            "damage_enemy": sums[puuid]["damage_enemy"],
+            "damage_received_enemy": sums[puuid]["damage_received_enemy"],
+            "kast_rounds": sums[puuid]["kast_rounds"],
+            "aces": sums[puuid]["aces"],
+            "flawless_rounds": sums[puuid]["flawless_rounds"],
             "account_level": player["account_level"],
             "tier_id": player["tier"]["id"],
         }
@@ -192,6 +428,9 @@ def save_match(conn, match):
         db.insert_match_archive(conn, archive_row(match))
         db.insert_teams(conn, team_rows(match))
         db.insert_performances(conn, performance_rows(match))
+        rounds, round_players = round_facts(match)
+        db.insert_rounds(conn, rounds)
+        db.insert_round_performances(conn, round_players)
 
 
 # ----------------------------------------------------------------------------
