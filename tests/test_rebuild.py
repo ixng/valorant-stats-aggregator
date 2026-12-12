@@ -120,6 +120,13 @@ def test_a_table_the_old_file_lacked_is_not_a_difference(rebuilt, old_path):
     assert [row["name"] for row in tiers] == ["Diamond 2"]
 
 
+def test_a_rebuilt_database_comes_with_planner_statistics(rebuilt):
+    counts = dict(rebuilt.execute("SELECT tbl, stat FROM sqlite_stat1"))
+
+    # Two matches, two players each.
+    assert counts["performances"].split()[0] == "4"
+
+
 def test_differences_reports_a_changed_value(rebuilt, old_path):
     """Without this, an empty result could mean the comparison never ran."""
     rebuilt.execute(

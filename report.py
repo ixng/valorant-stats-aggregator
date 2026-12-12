@@ -85,7 +85,10 @@ def parse_args(argv=None):
         help="break the totals down by either agent or by map",
     )
     parser.add_argument(
-        "--account", help='one account as "name#tag"; omit to combine all of them'
+        "--account",
+        action="append",
+        help='an account as "name#tag"; repeat it to combine any subset, '
+        "or omit it to combine all of them",
     )
     parser.add_argument(
         "--queue",
@@ -106,29 +109,33 @@ def parse_args(argv=None):
 
 
 def print_headline(conn, accounts, queue_id, season):
-    """Print one row per account, with a combined row first when there is more than one."""
+    """Print one row per account, with a combined row first when there is more than one.
+
+    The combined row covers exactly the accounts listed, which may be a subset.
+    """
     print(heading("account"))
+    puuids = [account["puuid"] for account in accounts]
     if len(accounts) > 1:
-        print(format_row("combined", db.headline_stats(conn, None, queue_id, season)))
+        totals = db.headline_stats(conn, puuids, queue_id, season)
+        print(format_row("combined", totals))
     for account in accounts:
         label = f"{account['name']}#{account['tag']}"
-        totals = db.headline_stats(conn, account["puuid"], queue_id, season)
+        totals = db.headline_stats(conn, [account["puuid"]], queue_id, season)
         print(format_row(label, totals))
 
 
 def print_standings(conn, accounts, season):
     """Print each account's rank, peak rank and level. Ranks are always competitive."""
     print(f"{'account':{LABEL_WIDTH}} {'rank':>13} {'peak':>13} {'level':>5}")
-    wanted = {account["puuid"] for account in accounts}
-    for standing in db.standings(conn, season=season):
-        if standing["puuid"] in wanted:
-            label = f"{standing['name']}#{standing['tag']}"
-            print(format_standing(label, standing))
+    puuids = [account["puuid"] for account in accounts]
+    for standing in db.standings(conn, puuids, season):
+        label = f"{standing['name']}#{standing['tag']}"
+        print(format_standing(label, standing))
 
 
-def print_split(conn, split, puuid, queue_id, season):
+def print_split(conn, split, puuids, queue_id, season):
     """Print one row per agent or per map, most played first."""
-    rows = db.split_stats(conn, split, puuid, queue_id, season)
+    rows = db.split_stats(conn, split, puuids, queue_id, season)
     print(heading(split))
     for row in rows:
         print(format_row(row["split_value"], row))
@@ -146,36 +153,50 @@ def print_split(conn, split, puuid, queue_id, season):
 # ----------------------------------------------------------------------------
 
 
+def select_accounts(stored, wanted):
+    """Return the stored accounts named in wanted, in the order given.
+
+    wanted is a list of "name#tag" strings. Raises ValueError naming the first
+    one that is malformed or not stored. A name given twice counts once, so a
+    repeated --account cannot double an account's figures.
+    """
+    selected = []
+    for text in wanted:
+        name, separator, tag = text.partition("#")
+        if not (separator and name and tag):
+            raise ValueError(f'--account must be in "name#tag" form, got {text!r}')
+
+        match = [a for a in stored if a["name"] == name and a["tag"] == tag]
+        if not match:
+            raise ValueError(f"{name}#{tag} is not stored in {config.DB_PATH}")
+        if match[0] not in selected:
+            selected.append(match[0])
+    return selected
+
+
 def main(argv=None):
     """Print the stored stats for the configured accounts.
 
-    Returns 0 once something was printed, or 1 if --account named an account
-    that is not stored or --season named an act with no stored matches.
+    Returns 0 once something was printed, or 1 if an --account named an
+    account that is not stored or --season named an act with no stored matches.
     """
     args = parse_args(argv)
 
     conn = db.connect(config.DB_PATH)
     try:
-        accounts = db.all_accounts(conn)
-        puuid = None
+        stored = db.all_accounts(conn)
+        accounts = stored
+        # None, not every PUUID listed, when nothing was chosen: the same
+        # meaning headline_stats gives it, and one fewer clause to build.
+        puuids = None
 
         if args.account:
-            name, separator, tag = args.account.partition("#")
-            if not (separator and name and tag):
-                print(
-                    f'--account must be in "name#tag" form, got {args.account!r}',
-                    file=sys.stderr,
-                )
+            try:
+                accounts = select_accounts(stored, args.account)
+            except ValueError as error:
+                print(error, file=sys.stderr)
                 return 1
-
-            accounts = [a for a in accounts if a["name"] == name and a["tag"] == tag]
-            if not accounts:
-                print(
-                    f"{name}#{tag} is not stored in {config.DB_PATH}", file=sys.stderr
-                )
-                return 1
-
-            puuid = accounts[0]["puuid"]
+            puuids = [account["puuid"] for account in accounts]
 
         season = args.season
         known = [row["season"] for row in db.seasons(conn, args.queue)]
@@ -192,9 +213,10 @@ def main(argv=None):
             )
             return 1
 
-        print(f"{args.queue}, {season or 'every act'}")
+        chosen = f"{len(accounts)} of {len(stored)} accounts"
+        print(f"{args.queue}, {season or 'every act'}, {chosen}")
         if args.split:
-            print_split(conn, args.split, puuid, args.queue, season)
+            print_split(conn, args.split, puuids, args.queue, season)
         else:
             print_headline(conn, accounts, args.queue, season)
             print()

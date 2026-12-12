@@ -72,6 +72,8 @@ def rebuild(source, target, maps):
     for match in archived_matches(source):
         ingest.save_match(target, match)
         replayed += 1
+
+    db.refresh_statistics(target)
     return replayed
 
 

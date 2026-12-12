@@ -42,7 +42,7 @@ def test_shared_match_sums_both_appearances(conn):
     add_match(conn, "match-shared", [(ME, {}), (MATE, {})])
 
     combined = db.headline_stats(conn)
-    mine = db.headline_stats(conn, puuid=ME)
+    mine = db.headline_stats(conn, [ME])
 
     # Both rows join to the same single teams row, so its 20 rounds are
     # counted once per appearance: 4000 score and 20 rounds each.
@@ -69,6 +69,94 @@ def test_untracked_players_are_excluded(conn):
     # them" from "the insert never happened".
     assert stored_rows == 3
     assert totals["kills"] == 40
+
+
+# ----------------------------------------------------------------------------
+# Choosing a subset of accounts
+# ----------------------------------------------------------------------------
+
+ALT = "puuid-alt"
+
+
+def three_accounts(conn):
+    """ME and MATE queue together once; ALT plays alone."""
+    db.save_account(conn, ALT, "alt", "tag")
+    add_match(conn, "match-shared", [(ME, {}), (MATE, {})])
+    add_match(conn, "match-alt", [(ALT, {"kills": 7})])
+
+
+def test_a_subset_combines_only_the_accounts_chosen(conn):
+    three_accounts(conn)
+
+    pair = db.headline_stats(conn, [ME, MATE])
+    everyone = db.headline_stats(conn)
+
+    # Kills before matches: the pair's shared match is still one match, and
+    # ALT's 7 kills are in the full view but not the pair's.
+    assert pair["kills"] == 40
+    assert pair["matches"] == 1
+    assert everyone["kills"] == 47
+    assert everyone["matches"] == 2
+
+
+def test_an_empty_selection_matches_nothing_not_everything(conn):
+    """[] is "none chosen". Treating it as None would show the whole history."""
+    three_accounts(conn)
+
+    nothing = db.headline_stats(conn, [])
+
+    assert db.headline_stats(conn)["kills"] == 47
+    assert nothing["kills"] is None
+    assert nothing["matches"] == 0
+    assert db.split_stats(conn, "agent", []) == []
+    assert db.standings(conn, []) == []
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        lambda conn, puuids: db.headline_stats(conn, puuids),
+        lambda conn, puuids: db.split_stats(conn, "map", puuids),
+        lambda conn, puuids: db.standings(conn, puuids),
+    ],
+    ids=["headline_stats", "split_stats", "standings"],
+)
+def test_a_bare_string_is_refused(conn, query):
+    """A string iterates by character and would silently match nothing."""
+    with pytest.raises(TypeError, match="not a bare string"):
+        query(conn, ME)
+
+
+def test_an_untracked_account_in_the_selection_adds_nothing(conn):
+    add_match(conn, "match-shared", [(ME, {}), (STRANGER, {"kills": 99})])
+
+    assert db.headline_stats(conn, [ME, STRANGER])["kills"] == 20
+
+
+def test_splits_and_standings_take_the_same_selection(conn):
+    three_accounts(conn)
+
+    (jett,) = db.split_stats(conn, "agent", [MATE, ALT])
+    names = [row["name"] for row in db.standings(conn, [MATE, ALT])]
+
+    assert jett["kills"] == 27
+    assert jett["matches"] == 2
+    assert names == ["alt", "mate"]
+
+
+def test_any_collection_of_puuids_is_accepted(conn):
+    three_accounts(conn)
+
+    for chosen in ([ME, ALT], (ME, ALT), {ME, ALT}, (p for p in [ME, ALT])):
+        assert db.headline_stats(conn, chosen)["kills"] == 27
+
+
+def test_a_large_selection_is_accepted(conn):
+    """One placeholder per PUUID; SQLite allows 32,766, far past any real user."""
+    three_accounts(conn)
+    many = [f"puuid-unknown-{n}" for n in range(5000)] + [ALT]
+
+    assert db.headline_stats(conn, many)["kills"] == 7
 
 
 # ----------------------------------------------------------------------------
@@ -157,7 +245,7 @@ def test_damage_received_is_summed_per_appearance(conn):
 
 
 def standing(conn, puuid=ME, season=None):
-    (row,) = db.standings(conn, puuid=puuid, season=season)
+    (row,) = db.standings(conn, [puuid], season)
     return row
 
 
@@ -251,6 +339,19 @@ def test_split_stats_rejects_an_unknown_split(conn):
         match=re.escape("unknown split 'agents', expected one of ['agent', 'map']"),
     ):
         db.split_stats(conn, "agents")
+
+
+def test_refreshing_statistics_records_counts_and_changes_no_data(conn):
+    """ANALYZE writes sqlite_stat1 for the planner; the figures must not move."""
+    add_match(conn, "match-shared", [(ME, {}), (MATE, {})])
+    before = dict(db.headline_stats(conn))
+
+    db.refresh_statistics(conn)
+    db.refresh_statistics(conn)
+
+    counts = dict(conn.execute("SELECT tbl, stat FROM sqlite_stat1"))
+    assert counts["performances"].split()[0] == "2"
+    assert dict(db.headline_stats(conn)) == before
 
 
 def test_foreign_keys_are_enforced(conn):
