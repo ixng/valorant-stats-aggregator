@@ -344,7 +344,10 @@ def test_an_account_with_no_matches_still_gets_a_row(conn):
 
 
 def add_rounds(conn, match_id, rounds, puuid=ME):
-    """Store rounds of one match: (attacking team, winning team, kills) each."""
+    """Store rounds of one match: (attacking team, winning team, kills) each.
+
+    A fourth value, if given, is the weapon carried that round; otherwise a Vandal.
+    """
     db.insert_rounds(
         conn,
         [
@@ -359,7 +362,7 @@ def add_rounds(conn, match_id, rounds, puuid=ME):
                 "plant_site": None,
                 "defused": 0,
             }
-            for number, (attacker, winner, _) in enumerate(rounds)
+            for number, (attacker, winner, *_) in enumerate(rounds)
         ],
     )
     db.insert_round_performances(
@@ -383,9 +386,10 @@ def add_rounds(conn, match_id, rounds, puuid=ME):
                 "kast": int(kills > 0),
                 "ace": 0,
                 "loadout_value": 3900,
+                "weapon": weapon[0] if weapon else "Vandal",
                 "was_afk": 0,
             }
-            for number, (_, _, kills) in enumerate(rounds)
+            for number, (_, _, kills, *weapon) in enumerate(rounds)
         ],
     )
     conn.commit()
@@ -429,6 +433,83 @@ def test_side_stats_takes_the_same_filters(conn):
     assert attack["kills"] == 2
     assert db.side_stats(conn, [MATE]) == []
     assert db.side_stats(conn, season="e9a1") == []
+
+
+# ----------------------------------------------------------------------------
+# Weapons
+# ----------------------------------------------------------------------------
+
+
+def add_weapon_kills(conn, match_id, kills, puuid=ME):
+    """Store one player's kills in a match: {weapon: (type, kills)}."""
+    db.insert_weapon_kills(
+        conn,
+        [
+            {
+                "match_id": match_id,
+                "puuid": puuid,
+                "weapon": weapon,
+                "weapon_type": kind,
+                "kills": count,
+            }
+            for weapon, (kind, count) in kills.items()
+        ],
+    )
+    conn.commit()
+
+
+def test_weapon_stats_keeps_kills_with_apart_from_rounds_carried(conn):
+    """Round 0 with a Vandal, round 1 with a Sheriff; one kill made by an ultimate."""
+    add_match(conn, "match-1", [(ME, {})])
+    add_rounds(
+        conn,
+        "match-1",
+        [("Blue", "Blue", 2, "Vandal"), ("Red", "Red", 1, "Sheriff")],
+    )
+    add_weapon_kills(
+        conn,
+        "match-1",
+        {
+            "Vandal": ("Weapon", 1),
+            "Blade Storm": ("Ability", 1),
+            "Sheriff": ("Weapon", 1),
+        },
+    )
+
+    rows = {row["weapon"]: row for row in db.weapon_stats(conn)}
+
+    assert rows["Vandal"]["kills"] == 1
+    assert rows["Vandal"]["rounds"] == 1
+    assert rows["Vandal"]["rounds_won"] == 1
+    # Every kill in the round it was carried in, not only its own.
+    assert rows["Vandal"]["round_kills"] == 2
+    assert rows["Vandal"]["damage"] == 150
+    assert rows["Sheriff"]["rounds_won"] == 0
+    assert rows["Blade Storm"]["weapon_type"] == "Ability"
+    assert rows["Blade Storm"]["rounds"] == 0
+
+
+def test_a_weapon_only_carried_still_gets_a_row(conn):
+    add_match(conn, "match-1", [(ME, {})])
+    add_rounds(conn, "match-1", [("Blue", "Blue", 0, "Odin")])
+
+    (row,) = db.weapon_stats(conn)
+
+    assert (row["weapon"], row["weapon_type"], row["kills"]) == ("Odin", "Weapon", 0)
+    assert row["rounds"] == 1
+
+
+def test_weapon_stats_sums_per_appearance_and_takes_the_same_filters(conn):
+    add_match(conn, "match-1", [(ME, {}), (MATE, {}), (STRANGER, {})])
+    for puuid in (ME, MATE, STRANGER):
+        add_weapon_kills(conn, "match-1", {"Vandal": ("Weapon", 3)}, puuid=puuid)
+    add_match(conn, "match-dm", [(ME, {})], queue_id="deathmatch")
+    add_weapon_kills(conn, "match-dm", {"Vandal": ("Weapon", 30)})
+
+    assert db.weapon_stats(conn)[0]["kills"] == 6
+    assert db.weapon_stats(conn, [ME])[0]["kills"] == 3
+    assert db.weapon_stats(conn, season="e9a1") == []
+    assert db.weapon_stats(conn, queue_id="deathmatch")[0]["kills"] == 30
 
 
 # ----------------------------------------------------------------------------

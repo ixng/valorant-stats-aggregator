@@ -1,5 +1,6 @@
 import argparse
 import collections
+import functools
 import json
 import pathlib
 import sys
@@ -146,13 +147,96 @@ def traded(puuid, killed_at, kills, team_of):
     )
 
 
+# Labels for a weapon with no name from the API and none in weapons.toml, by
+# the type the API gives it. The spike, falling and the knife never have a
+# name. A type not listed here labels itself, so a new kind of kill is still
+# counted under its own heading.
+UNNAMED_WEAPONS = {
+    "Bomb": "Spike",
+    "Fall": "Fall",
+    "Melee": "Melee",
+    "Weapon": "Unknown weapon",
+    "Ability": "Unknown ability",
+}
+UNKNOWN = "Unknown"
+
+
+@functools.cache
+def weapon_names():
+    """The names weapons.toml gives nameless weapon ids, read once per process."""
+    return config.load_weapons(config.WEAPON_PATH)
+
+
+def weapon_label(weapon):
+    """Return (label, type) for a kill's or a round's weapon object.
+
+    The API's name when it gives one, then weapons.toml's name for the id, then
+    a label for the type. Never the id itself: abilities share their slot's id,
+    so "Ultimate" would merge Blade Storm with every other ultimate.
+    """
+    weapon = weapon or {}
+    kind = weapon.get("type") or UNKNOWN
+    name = weapon.get("name") or weapon_names().get(weapon.get("id"))
+    if name:
+        return name, kind
+    return UNNAMED_WEAPONS.get(kind, kind), kind
+
+
+def held_weapon(economy):
+    """The label of the weapon a player carried in a round, or None if not recorded.
+
+    The API leaves it out for 3% of player-rounds, mostly outside competitive,
+    and a missing weapon is not a weapon called Unknown.
+    """
+    weapon = (economy or {}).get("weapon")
+    return weapon_label(weapon)[0] if weapon else None
+
+
+def weapon_kill_rows(match):
+    """Return one row per player per weapon of the enemies they killed with it.
+
+    The same kills round_facts counts: enemies only, in rounds actually played,
+    so each player-match's rows sum to their kills there.
+    """
+    match_id = match["metadata"]["match_id"]
+    team_of = {player["puuid"]: player["team_id"] for player in match["players"]}
+    played = {number for number, _ in played_rounds(match)}
+
+    kills = collections.Counter()
+    kinds = {}
+    for kill in match["kills"]:
+        killer = kill["killer"]["puuid"]
+        victim = kill["victim"]["puuid"]
+        if (
+            kill["round"] not in played
+            or killer not in team_of
+            or team_of[killer] == team_of.get(victim)
+        ):
+            continue
+        label, kind = weapon_label(kill.get("weapon"))
+        kills[(killer, label)] += 1
+        kinds.setdefault(label, kind)
+
+    return [
+        {
+            "match_id": match_id,
+            "puuid": puuid,
+            "weapon": label,
+            "weapon_type": kinds[label],
+            "kills": count,
+        }
+        for (puuid, label), count in kills.items()
+    ]
+
+
 def round_facts(match):
     """Return (round rows, round-performance rows) for one match.
 
     Per player per round: kills, deaths and assists from the kill events,
     damage from the damage events counting enemies only, whether the player
-    survived or was traded, the KAST flag those make, and whether the player
-    killed the whole enemy team. Surrendered rounds are skipped.
+    survived or was traded, the KAST flag those make, whether the player
+    killed the whole enemy team, and the weapon they carried. Surrendered
+    rounds are skipped.
 
     Kills count enemies only. The round stats' own kills figure also counts
     a player killing themselves, and the API's match total does not: enemy kill
@@ -246,6 +330,7 @@ def round_facts(match):
                     ),
                     "ace": int(enemies > 1 and len(victims[puuid]) == enemies),
                     "loadout_value": (entry.get("economy") or {}).get("loadout_value"),
+                    "weapon": held_weapon(entry.get("economy")),
                     "was_afk": int(bool(entry.get("was_afk"))),
                 }
             )
@@ -431,6 +516,7 @@ def save_match(conn, match):
         rounds, round_players = round_facts(match)
         db.insert_rounds(conn, rounds)
         db.insert_round_performances(conn, round_players)
+        db.insert_weapon_kills(conn, weapon_kill_rows(match))
 
 
 # ----------------------------------------------------------------------------

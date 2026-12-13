@@ -120,6 +120,9 @@ def test_rebuild_reproduces_every_table(rebuilt, old_path):
     # empty source cannot pass.
     assert db.headline_stats(rebuilt)["kills"] == 42
     assert db.headline_stats(rebuilt)["matches"] == 2
+    # One kill event per match, replayed into the weapon table too.
+    weapon_kills = rebuilt.execute("SELECT SUM(kills) FROM weapon_kills").fetchone()
+    assert weapon_kills[0] == 2
 
 
 def test_rebuild_fills_a_column_the_old_file_lacked(tmp_path, old_path):

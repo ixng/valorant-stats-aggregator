@@ -100,6 +100,31 @@ def format_side(totals):
     )
 
 
+WEAPON_HEADING = (
+    f"{'weapon':{LABEL_WIDTH}} "
+    f"{'kills':>7} "
+    f"{'kill%':>6} "
+    f"{'rounds':>7} "
+    f"{'rnd%':>6} "
+    f"{'kpr':>5} "
+    f"{'adr':>6}"
+)
+
+
+def format_weapon(totals, all_kills):
+    """Return one line for one weapon's row from db.weapon_stats."""
+    derived = stats.derive_weapon(totals, all_kills)
+    return (
+        f"{totals['weapon']:{LABEL_WIDTH}} "
+        f"{totals['kills']:>7} "
+        f"{_cell(derived['kill_share'], 6, 1)} "
+        f"{totals['rounds']:>7} "
+        f"{_cell(derived['round_win_rate'], 6, 1)} "
+        f"{_cell(derived['kpr'], 5, 2)} "
+        f"{_cell(derived['adr'], 6, 1)}"
+    )
+
+
 def format_standing(label, standing):
     """Return one line of rank, peak rank and level, with dashes for anything missing."""
     return (
@@ -118,8 +143,9 @@ def parse_args(argv=None):
 
     parser.add_argument(
         "--split",
-        choices=sorted(db.SPLITS) + ["side"],
-        help="break the totals down by agent, by map, or by attack and defence",
+        choices=sorted(db.SPLITS) + ["side", "weapon"],
+        help="break the totals down by agent, by map, by attack and defence, "
+        "or by weapon",
     )
     parser.add_argument(
         "--account",
@@ -195,6 +221,19 @@ def print_sides(conn, puuids, queue_id, season):
     print("one round count it twice, as rounds do in the headline")
 
 
+def print_weapons(conn, puuids, queue_id, season):
+    """Print kills per weapon, then how the rounds carrying each one went."""
+    rows = db.weapon_stats(conn, puuids, queue_id, season)
+    all_kills = sum(row["kills"] for row in rows)
+    print(WEAPON_HEADING)
+    for row in rows:
+        print(format_weapon(row, all_kills))
+    print()
+    print("kills and kill% are kills made with the weapon. rounds, rnd%, kpr and")
+    print("adr cover the rounds it was carried in, counting every kill and all")
+    print("damage in them, whichever weapon made them")
+
+
 # ----------------------------------------------------------------------------
 # Entry point
 # ----------------------------------------------------------------------------
@@ -264,6 +303,8 @@ def main(argv=None):
         print(f"{args.queue}, {season or 'every act'}, {chosen}")
         if args.split == "side":
             print_sides(conn, puuids, args.queue, season)
+        elif args.split == "weapon":
+            print_weapons(conn, puuids, args.queue, season)
         elif args.split:
             print_split(conn, args.split, puuids, args.queue, season)
         else:

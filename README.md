@@ -130,6 +130,8 @@ tag = "bossm"
 
 `maps.toml` holds the competitive maps that get prefilled into the map lookup table, so the dashboard can show a map with no matches yet instead of leaving it out.
 
+`weapons.toml` names the three weapon ids the API sends without a name: Chamber's Headhunter and Tour de Force, and Neon's Overdrive, each identified from who used it across the archive.
+
 ---
 
 ## Usage
@@ -166,6 +168,7 @@ python report.py
 python report.py --split agent
 python report.py --split map
 python report.py --split side
+python report.py --split weapon
 python report.py --account "donner kebab#bossm"
 python report.py --account "donner kebab#bossm" --account "the alchemist#fmab"
 python report.py --queue competitive
@@ -202,7 +205,7 @@ curl -s https://valstats-api.ixng.workers.dev/stats/combined | grep -E 'season|m
 
 ## Tests and CI
 
-87 tests, run by GitHub Actions on every push and every pull request along with
+98 tests, run by GitHub Actions on every push and every pull request along with
 `ruff` and `black --check`.
 
 ```bash
@@ -211,10 +214,10 @@ pytest -v
 
 | File | Tests | What it covers |
 |---|---|---|
-| `tests/test_config.py` | 13 | Every way a config file can be malformed |
-| `tests/test_db.py` | 32 | The per-match counting rule, choosing any subset of accounts, enemy-only damage, attack and defence, the queue and act filters, rank and peak rank, idempotency, the split allowlist, the foreign key pragma |
-| `tests/test_ingest.py` | 14 | First bloods, and the round analysis: KAST and the trade window, enemy-only kills and damage, aces, flawless rounds, surrendered rounds, and which side attacked |
-| `tests/test_stats.py` | 10 | The formulas, per match and per side, against figures worked out by hand, that no rounding happens, and the zero-denominator cases |
+| `tests/test_config.py` | 14 | Every way a config file can be malformed, and that the real weapons file loads |
+| `tests/test_db.py` | 35 | The per-match counting rule, choosing any subset of accounts, enemy-only damage, attack and defence, kills with a weapon against rounds carrying it, the queue and act filters, rank and peak rank, idempotency, the split allowlist, the foreign key pragma |
+| `tests/test_ingest.py` | 19 | First bloods, and the round analysis: KAST and the trade window, enemy-only kills and damage, aces, flawless rounds, surrendered rounds, which side attacked, and how a weapon is named |
+| `tests/test_stats.py` | 12 | The formulas, per match, per side and per weapon, against figures worked out by hand, that no rounding happens, and the zero-denominator cases |
 | `tests/test_rebuild.py` | 5 | That the archive reproduces the database, fills a new column, and that a changed value is caught |
 | `tests/test_export.py` | 6 | What gets published per act, that ranks are never combined, and that the export loads into the Worker's schema |
 | `tests/test_report.py` | 7 | Rounding at display, including that a delta rounding to zero prints without a minus sign, and choosing accounts with `--account` |
@@ -308,6 +311,8 @@ The key decisions I had to make during this project listed as bullet points:
 
 **Round-level facts are stored, and summed onto each match row too -** `rounds` and `round_performances` hold one row per round and per player per round, from which KAST, aces, flawless rounds and the attack/defence split come. Their per-match sums are also stored on `performances`, so the headline queries still read one row per appearance and never multiply a match by its rounds; a check across every account and act confirms the two agree exactly. Surrendered rounds are not stored, since the API lists forfeited rounds that were never played. Which team attacked is inferred from plants and the half-time swap, because the API only started recording it in late 2026; the rule agrees with every plant and every recorded side in all 493 competitive matches.
 
+**Weapons are counted two ways, kept apart -** `weapon_kills` holds the enemies each player killed with each weapon in each match, and `round_performances.weapon` the weapon they carried each round. They answer different questions: a Sheriff with few kills can still be carried through many lost eco rounds. In `--split weapon`, rounds, rnd%, kpr and adr cover the rounds a weapon was carried in and count every kill and all damage in them, whichever weapon made it. Kills are keyed by a weapon's name, not its id, because abilities share their slot's id: every ultimate kill arrives as id `Ultimate`, whoever's ultimate it was. Weapon kills sum exactly to the API's kill count in all 4,930 competitive player-matches.
+
 **No extra indexes yet, chosen by measurement -** I ran `EXPLAIN QUERY PLAN` and timed every query the code runs on the real 647 matches. An index on `performances(puuid)` made the every-act views about 1 ms faster, but SQLite then started the per-act queries from it, reading an account's rows across every act and discarding most of them, which nearly doubled the export (59 ms to 107 ms). Indexes on `matches(season)`, `matches(queue_id, season)` and `matches(started_at)` were unused or made no difference. So none were added. `performances(puuid)` should pay off once many users' matches make one account a small slice of the table, so it gets measured again then.
 
 **Planner statistics are refreshed after every write -** `ANALYZE` stores row counts so SQLite picks a sensible order to join the tables in. It is the biggest single speed-up in the project: run at the end of `ingest.py` and `rebuild.py`, it took the export from 326 ms to 59 ms on the same data. Ranking only the tracked accounts in `standings`, instead of all ten players and then discarding nine, took it from about 390 ms to 326 ms, and together with a freshly rebuilt file the export is now 34 ms.
@@ -366,7 +371,7 @@ Matches do leave the window eventually, so each raw response is still archived a
 
 | | |
 |---|---|
-| `accounts.toml`, `maps.toml` | the accounts to track, and the map lookup table |
+| `accounts.toml`, `maps.toml`, `weapons.toml` | the accounts to track, the map lookup table, and names for nameless weapon ids |
 | `worker/` | the Cloudflare Worker and its D1 schema |
 | `tests/` | pytest suite, with one-defect config fixtures |
 | `.github/workflows/` | the CI workflow |
