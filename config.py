@@ -11,6 +11,7 @@ ROOT = pathlib.Path(__file__).parent
 DB_PATH = ROOT / "valstats.db"
 CONFIG_PATH = ROOT / "accounts.toml"
 MAP_PATH = ROOT / "maps.toml"
+WEAPON_PATH = ROOT / "weapons.toml"
 OUT_PATH = ROOT / "worker" / "stats.sql"
 
 
@@ -71,50 +72,66 @@ def load_accounts(path):
     return account_list
 
 
-def load_maps(path):
-    """Read the map allowlist and return a list of (map_id, name) pairs.
+def _load_ids_and_names(path, table):
+    """Read a file of [[table]] entries and return a list of (id, name) pairs.
 
     Raises ConfigError if the file is missing or is not valid TOML, if it has
-    no [[maps]] entries, if an entry is missing an id or name, or if two entries
+    no [[table]] entries, if an entry is missing an id or name, or if two entries
     share an id. The duplicate check belongs here rather than in the database,
     because the write path uses ON CONFLICT DO NOTHING and would skip the second
     row silently.
     """
 
-    map_list = []
+    pairs = []
     id_list = set()
 
     data = _read_toml(path)
-    val_maps = data.get("maps")
+    entries = data.get(table)
 
-    if not val_maps:
-        raise ConfigError(f"{path}: no [[maps]] entries found")
+    if not entries:
+        raise ConfigError(f"{path}: no [[{table}]] entries found")
 
-    if not isinstance(val_maps, list):
+    if not isinstance(entries, list):
         raise ConfigError(
-            f"{path}: expected [[maps]] entries, "
-            f"but found a {type(val_maps).__name__}."
+            f"{path}: expected [[{table}]] entries, "
+            f"but found a {type(entries).__name__}."
         )
 
-    for position, val_map in enumerate(val_maps, start=1):
-        map_name = val_map.get("name")
-        if not map_name:
+    for position, entry in enumerate(entries, start=1):
+        name = entry.get("name")
+        if not name:
             raise ConfigError(f"{path}: entry {position}: name is missing or empty.")
 
-        map_id = val_map.get("id")
-        if not map_id:
+        entry_id = entry.get("id")
+        if not entry_id:
             raise ConfigError(f"{path}: entry {position}: id is missing or empty.")
 
-        if map_id in id_list:
+        if entry_id in id_list:
             raise ConfigError(
                 f"{path}: entry {position}: "
-                f"id {map_id} is already used by an earlier entry."
+                f"id {entry_id} is already used by an earlier entry."
             )
-        id_list.add(map_id)
+        id_list.add(entry_id)
 
-        map_list.append((map_id, map_name))
+        pairs.append((entry_id, name))
 
-    return map_list
+    return pairs
+
+
+def load_maps(path):
+    """Read the map allowlist and return a list of (map_id, name) pairs.
+
+    Raises ConfigError as _load_ids_and_names describes.
+    """
+    return _load_ids_and_names(path, "maps")
+
+
+def load_weapons(path):
+    """Read the names for nameless weapon ids and return a dict of id to name.
+
+    Raises ConfigError as _load_ids_and_names describes.
+    """
+    return dict(_load_ids_and_names(path, "weapons"))
 
 
 def load_api_key():

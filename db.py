@@ -46,6 +46,7 @@ def create_tables(conn):
     create_tiers_table(conn)
     create_rounds_table(conn)
     create_round_performances_table(conn)
+    create_weapon_kills_table(conn)
 
 
 def create_accounts_table(conn):
@@ -218,9 +219,37 @@ def create_round_performances_table(conn):
         "kast INTEGER NOT NULL, "
         "ace INTEGER NOT NULL, "
         "loadout_value INTEGER, "
+        "weapon TEXT, "
         "was_afk INTEGER NOT NULL, "
         "PRIMARY KEY (match_id, round_number, puuid), "
         "FOREIGN KEY (match_id, round_number) REFERENCES rounds(match_id, round_number), "
+        "FOREIGN KEY (match_id, puuid) REFERENCES performances(match_id, puuid)) "
+        "WITHOUT ROWID"
+    )
+    conn.commit()
+
+
+def create_weapon_kills_table(conn):
+    """Enemy kills per player per match per weapon.
+
+    weapon is a label rather than the API's id, because abilities share their
+    slot's id: every ultimate kill is id "Ultimate", whichever agent's it was.
+    See ingest.weapon_label for how a label is chosen.
+
+    Summed rather than one row per kill event, which would be four times the
+    rows for no question this answers. The kills of a player-match sum to their
+    kills on performances, since both count enemies only.
+
+    WITHOUT ROWID for the same reason as round_performances.
+    """
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS weapon_kills "
+        "(match_id TEXT NOT NULL, "
+        "puuid TEXT NOT NULL, "
+        "weapon TEXT NOT NULL, "
+        "weapon_type TEXT NOT NULL, "
+        "kills INTEGER NOT NULL, "
+        "PRIMARY KEY (match_id, puuid, weapon), "
         "FOREIGN KEY (match_id, puuid) REFERENCES performances(match_id, puuid)) "
         "WITHOUT ROWID"
     )
@@ -389,8 +418,11 @@ ROUND_PERFORMANCE_COLUMNS = (
     "kast",
     "ace",
     "loadout_value",
+    "weapon",
     "was_afk",
 )
+
+WEAPON_KILL_COLUMNS = ("match_id", "puuid", "weapon", "weapon_type", "kills")
 
 
 def _insert_all(conn, table, columns, keys, rows):
@@ -411,6 +443,11 @@ def insert_rounds(conn, rows):
 def insert_round_performances(conn, rows):
     keys = ("match_id", "round_number", "puuid")
     _insert_all(conn, "round_performances", ROUND_PERFORMANCE_COLUMNS, keys, rows)
+
+
+def insert_weapon_kills(conn, rows):
+    keys = ("match_id", "puuid", "weapon")
+    _insert_all(conn, "weapon_kills", WEAPON_KILL_COLUMNS, keys, rows)
 
 
 # ----------------------------------------------------------------------------
@@ -673,6 +710,67 @@ def side_stats(conn, puuids=None, queue_id="competitive", season=None):
         "AND (:season IS NULL OR m.season = :season) "
         "AND r.attacking_team IS NOT NULL "
         "GROUP BY side ORDER BY side",
+        {"queue_id": queue_id, "season": season, **params},
+    )
+    return cursor.fetchall()
+
+
+def weapon_stats(conn, puuids=None, queue_id="competitive", season=None):
+    """Return one row per weapon: kills made with it, and rounds it was carried in.
+
+    The two answer different questions, so they are kept apart. kills are the
+    enemies killed with the weapon, from weapon_kills. rounds, rounds_won,
+    round_kills and damage cover the rounds the player carried it, from
+    round_performances, and count every kill and all damage in those rounds
+    whichever weapon made them. Abilities, the spike and falls have kills but
+    are never carried; a weapon carried but never killed with has rounds and no
+    kills. Rounds with no recorded weapon are left out.
+
+    Both halves are per appearance, like rounds in headline_stats, and take the
+    same filters. weapon_type comes from the kills, and is "Weapon" for a weapon
+    only ever carried, since the economy only records guns.
+    """
+    accounts, params = account_filter(puuids)
+    where = (
+        "WHERE m.queue_id = :queue_id "
+        f"{accounts}"
+        "AND (:season IS NULL OR m.season = :season) "
+    )
+    cursor = conn.execute(
+        "WITH killed AS ("
+        "  SELECT wk.weapon, MIN(wk.weapon_type) AS weapon_type, "
+        "  SUM(wk.kills) AS kills "
+        "  FROM weapon_kills wk "
+        "  JOIN performances p ON (p.match_id, p.puuid) = (wk.match_id, wk.puuid) "
+        "  JOIN accounts a ON a.puuid = p.puuid "
+        "  JOIN matches m ON m.match_id = p.match_id "
+        f"  {where}"
+        "  GROUP BY wk.weapon"
+        "), carried AS ("
+        "  SELECT rp.weapon, COUNT(*) AS rounds, "
+        "  SUM(CASE WHEN r.winning_team = p.team_id THEN 1 ELSE 0 END) AS rounds_won, "
+        "  SUM(rp.kills) AS round_kills, "
+        "  SUM(rp.damage_enemy) AS damage "
+        "  FROM round_performances rp "
+        "  JOIN performances p ON (p.match_id, p.puuid) = (rp.match_id, rp.puuid) "
+        "  JOIN accounts a ON a.puuid = p.puuid "
+        "  JOIN matches m ON m.match_id = p.match_id "
+        "  JOIN rounds r "
+        "    ON (r.match_id, r.round_number) = (rp.match_id, rp.round_number) "
+        f"  {where}"
+        "  AND rp.weapon IS NOT NULL "
+        "  GROUP BY rp.weapon"
+        "), weapons AS (SELECT weapon FROM killed UNION SELECT weapon FROM carried) "
+        "SELECT w.weapon, COALESCE(k.weapon_type, 'Weapon') AS weapon_type, "
+        "COALESCE(k.kills, 0) AS kills, "
+        "COALESCE(c.rounds, 0) AS rounds, "
+        "COALESCE(c.rounds_won, 0) AS rounds_won, "
+        "COALESCE(c.round_kills, 0) AS round_kills, "
+        "COALESCE(c.damage, 0) AS damage "
+        "FROM weapons w "
+        "LEFT JOIN killed k ON k.weapon = w.weapon "
+        "LEFT JOIN carried c ON c.weapon = w.weapon "
+        "ORDER BY kills DESC, rounds DESC, w.weapon",
         {"queue_id": queue_id, "season": season, **params},
     )
     return cursor.fetchall()

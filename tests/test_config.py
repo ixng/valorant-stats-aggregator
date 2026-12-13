@@ -35,6 +35,12 @@ def test_load_maps_returns_id_name_pairs():
     ]
 
 
+def test_the_real_weapons_file_loads():
+    """Read at ingest, so a typo in it would stop every run: catch it here."""
+    names = config.load_weapons(config.WEAPON_PATH)
+    assert names["856d9a7e-4b06-dc37-15dc-9d809c37cb90"] == "Headhunter"
+
+
 # --- load_accounts rejections ---
 
 ACCOUNT_CASES = [

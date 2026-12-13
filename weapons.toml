@@ -1,0 +1,29 @@
+# Names for the weapon ids the API sends without one.
+#
+# Every kill and every round's economy names its weapon, except these. Each was
+# identified from who used it across the whole archive, not from Riot: the
+# kill events name only the id and the type "Weapon".
+#
+# A kill whose weapon has no name and no entry here is labelled by its type
+# instead (see ingest.weapon_label), so a new nameless id shows up as
+# "Unknown weapon" in the report rather than being dropped.
+
+# 1,466 kills, all but 9 by Chamber (those 9 by an agent the API names
+# "Unknown"). His sidearm, fired both hip and scoped.
+[[weapons]]
+id = "856d9a7e-4b06-dc37-15dc-9d809c37cb90"
+name = "Headhunter"
+
+# 442 kills, all by Chamber, 440 of them scoped: his ultimate's sniper.
+[[weapons]]
+id = "39099fb5-4293-def4-1e09-2e9080ce7456"
+name = "Tour de Force"
+
+# 289 kills, all by Neon, none scoped: her ultimate's beam.
+[[weapons]]
+id = "95336ae4-45d4-1032-cfaf-6bad01910607"
+name = "Overdrive"
+
+# Not listed: 446 Chamber kills, 440 scoped, whose id is the empty string. They
+# look like Tour de Force, but an empty id cannot be mapped without also
+# claiming every other nameless weapon, so they stay "Unknown weapon".

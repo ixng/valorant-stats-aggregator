@@ -58,13 +58,14 @@ BLUE = ["blue-1", "blue-2"]
 RED = ["red-1", "red-2"]
 
 
-def death(round_number, time_ms, killer, victim, assistants=()):
+def death(round_number, time_ms, killer, victim, assistants=(), weapon=None):
     return {
         "round": round_number,
         "time_in_round_in_ms": time_ms,
         "killer": {"puuid": killer},
         "victim": {"puuid": victim},
         "assistants": [{"puuid": puuid} for puuid in assistants],
+        "weapon": weapon,
     }
 
 
@@ -255,3 +256,70 @@ def test_sides_are_not_guessed_for_other_queues():
     rounds = [a_round(plant_by="red-1")]
 
     assert ingest.attacking_teams(a_match(rounds, [], queue="swiftplay")) == {}
+
+
+# ----------------------------------------------------------------------------
+# Weapons
+# ----------------------------------------------------------------------------
+
+VANDAL = {"id": "vandal-id", "name": "Vandal", "type": "Weapon"}
+HEADHUNTER = {"id": "856d9a7e-4b06-dc37-15dc-9d809c37cb90", "type": "Weapon"}
+
+
+def test_a_weapon_is_labelled_by_name_then_weapons_toml_then_type():
+    assert ingest.weapon_label(VANDAL) == ("Vandal", "Weapon")
+    assert ingest.weapon_label(HEADHUNTER) == ("Headhunter", "Weapon")
+    assert ingest.weapon_label({"id": "", "type": "Bomb"}) == ("Spike", "Bomb")
+    assert ingest.weapon_label({"id": "x", "type": "Weapon"}) == (
+        "Unknown weapon",
+        "Weapon",
+    )
+
+
+def test_abilities_are_labelled_by_name_not_their_shared_slot_id():
+    blade_storm = {"id": "Ultimate", "name": "Blade Storm", "type": "Ability"}
+    showstopper = {"id": "Ultimate", "name": "Showstopper", "type": "Ability"}
+
+    assert ingest.weapon_label(blade_storm)[0] == "Blade Storm"
+    assert ingest.weapon_label(showstopper)[0] == "Showstopper"
+
+
+def test_a_new_kind_of_kill_labels_itself_and_a_missing_one_is_unknown():
+    assert ingest.weapon_label({"type": "Turret"}) == ("Turret", "Turret")
+    assert ingest.weapon_label(None) == ("Unknown", "Unknown")
+
+
+def test_weapon_kills_count_enemies_in_played_rounds_only():
+    """The same kills round_facts counts, so the two always sum alike."""
+    match = a_match(
+        [a_round(), a_round(result="Surrendered")],
+        [
+            death(0, 1_000, "blue-1", "red-1", weapon=VANDAL),
+            death(0, 2_000, "blue-1", "red-2", weapon=VANDAL),
+            death(0, 3_000, "blue-1", "blue-2", weapon=VANDAL),
+            death(0, 4_000, "red-1", "red-1", weapon={"type": "Fall"}),
+            death(0, 5_000, "blue-2", "red-1", weapon=HEADHUNTER),
+            death(1, 1_000, "blue-1", "red-1", weapon=VANDAL),
+        ],
+    )
+
+    rows = {
+        (r["puuid"], r["weapon"]): r["kills"] for r in ingest.weapon_kill_rows(match)
+    }
+    kills = {row["puuid"]: row["kills"] for row in players_in(match).values()}
+
+    assert rows == {("blue-1", "Vandal"): 2, ("blue-2", "Headhunter"): 1}
+    for puuid, count in kills.items():
+        assert sum(n for (who, _), n in rows.items() if who == puuid) == count
+
+
+def test_the_weapon_carried_is_recorded_and_a_missing_one_is_none():
+    round_data = a_round()
+    round_data["stats"][0]["economy"]["weapon"] = VANDAL
+    round_data["stats"][1]["economy"]["weapon"] = None
+
+    rows = players_in(a_match([round_data], []))
+
+    assert rows[(0, "blue-1")]["weapon"] == "Vandal"
+    assert rows[(0, "blue-2")]["weapon"] is None
+    assert rows[(0, "red-1")]["weapon"] is None

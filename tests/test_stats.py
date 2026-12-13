@@ -192,3 +192,33 @@ def test_derive_side_with_no_rounds_gives_no_ratios():
     assert [key for key, value in result.items() if value is None] == list(
         stats.SIDE_RATIOS
     )
+
+
+def test_weapon_rates_are_per_round_carried():
+    row = {
+        "kills": 30,
+        "rounds": 40,
+        "rounds_won": 22,
+        "round_kills": 36,
+        "damage": 6000,
+    }
+
+    derived = stats.derive_weapon(row, all_kills=120)
+
+    assert derived == {
+        "kill_share": 25.0,
+        "round_win_rate": 55.0,
+        "kpr": 0.9,
+        "adr": 150.0,
+    }
+
+
+def test_a_weapon_never_carried_has_a_kill_share_and_no_round_rates():
+    row = {"kills": 3, "rounds": 0, "rounds_won": 0, "round_kills": 0, "damage": 0}
+
+    derived = stats.derive_weapon(row, all_kills=60)
+
+    assert derived["kill_share"] == 5.0
+    assert derived["round_win_rate"] is None
+    assert derived["kpr"] is None
+    assert derived["adr"] is None

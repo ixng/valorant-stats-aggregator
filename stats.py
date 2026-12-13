@@ -55,3 +55,22 @@ def derive_side(totals):
         "kast": _ratio(100 * totals["kast_rounds"], rounds),
         "hs_percent": _ratio(100 * totals["headshots"], shots),
     }
+
+
+WEAPON_RATIOS = ("kill_share", "round_win_rate", "kpr", "adr")
+
+
+def derive_weapon(totals, all_kills):
+    """Turn one weapon's row from db.weapon_stats into rates.
+
+    kill_share is this weapon's part of all_kills, the kills of every weapon
+    in the same selection. The rest are per round carried, and None for
+    anything never carried, such as an ability.
+    """
+    rounds = totals["rounds"]
+    return {
+        "kill_share": _ratio(100 * totals["kills"], all_kills),
+        "round_win_rate": _ratio(100 * totals["rounds_won"], rounds),
+        "kpr": _ratio(totals["round_kills"], rounds),
+        "adr": _ratio(totals["damage"], rounds),
+    }

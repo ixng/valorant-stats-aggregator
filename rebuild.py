@@ -43,6 +43,7 @@ TABLES = (
     "performances",
     "rounds",
     "round_performances",
+    "weapon_kills",
 )
 
 
