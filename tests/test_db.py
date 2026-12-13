@@ -436,6 +436,91 @@ def test_side_stats_takes_the_same_filters(conn):
 
 
 # ----------------------------------------------------------------------------
+# Roles
+# ----------------------------------------------------------------------------
+
+ROLES = [("agent-jett", "Jett", "Duelist"), ("agent-sova", "Sova", "Initiator")]
+
+
+def add_agents(conn, *agent_ids):
+    db.insert_agents(
+        conn, [{"agent_id": agent_id, "name": agent_id} for agent_id in agent_ids]
+    )
+
+
+def test_roles_are_set_and_the_apis_name_is_kept(conn):
+    db.set_agent_roles(conn, [("agent-jett", "Jett (config)", "Duelist")])
+
+    row = conn.execute("SELECT name, role FROM agents WHERE agent_id = 'agent-jett'")
+
+    assert tuple(row.fetchone()) == ("Jett", "Duelist")
+
+
+def test_an_agent_nobody_played_is_not_added(conn):
+    db.set_agent_roles(conn, ROLES)
+
+    names = conn.execute("SELECT agent_id FROM agents").fetchall()
+
+    assert [row[0] for row in names] == ["agent-jett"]
+
+
+def test_a_match_never_clears_a_role(conn):
+    add_agents(conn, "agent-sova")
+    db.set_agent_roles(conn, ROLES)
+    db.insert_agents(conn, [{"agent_id": "agent-sova", "name": "Sova"}])
+
+    row = conn.execute("SELECT role FROM agents WHERE agent_id = 'agent-sova'")
+
+    assert row.fetchone()[0] == "Initiator"
+
+
+def test_role_split_groups_agents_and_files_the_roleless_as_unknown(conn):
+    add_agents(conn, "agent-sova", "agent-new")
+    db.set_agent_roles(conn, ROLES)
+    add_match(conn, "match-1", [(ME, {"kills": 10})])
+    add_match(conn, "match-2", [(ME, {"kills": 20, "agent_id": "agent-sova"})])
+    add_match(conn, "match-3", [(ME, {"kills": 30, "agent_id": "agent-new"})])
+
+    rows = {row["split_value"]: row for row in db.split_stats(conn, "role")}
+
+    assert {role: row["kills"] for role, row in rows.items()} == {
+        "Duelist": 10,
+        "Initiator": 20,
+        "Unknown": 30,
+    }
+
+
+def test_role_split_counts_a_shared_match_once_per_role(conn):
+    """Two accounts on duelists in one match: one Duelist match, both kill counts."""
+    db.set_agent_roles(conn, ROLES)
+    add_match(conn, "match-1", [(ME, {"kills": 10}), (MATE, {"kills": 5})])
+
+    (duelist,) = db.split_stats(conn, "role")
+
+    assert (duelist["matches"], duelist["kills"]) == (1, 15)
+
+
+def test_agents_without_role_names_only_what_a_tracked_account_played(conn):
+    db.insert_agents(
+        conn,
+        [
+            {"agent_id": "agent-new", "name": "Newcomer"},
+            {"agent_id": "agent-other", "name": "Stranger's pick"},
+            {"agent_id": "agent-dm", "name": "Deathmatch only"},
+        ],
+    )
+    db.set_agent_roles(conn, ROLES)
+    add_match(
+        conn,
+        "match-1",
+        [(ME, {"agent_id": "agent-new"}), (STRANGER, {"agent_id": "agent-other"})],
+    )
+    add_match(conn, "match-dm", [(ME, {"agent_id": "agent-dm"})], queue_id="deathmatch")
+
+    assert db.agents_without_role(conn) == ["Newcomer"]
+
+
+# ----------------------------------------------------------------------------
 # Weapons
 # ----------------------------------------------------------------------------
 
@@ -530,7 +615,9 @@ def test_split_stats_rejects_an_unknown_split(conn):
     """The allowlist. A caller's split name is only ever a dict key."""
     with pytest.raises(
         ValueError,
-        match=re.escape("unknown split 'agents', expected one of ['agent', 'map']"),
+        match=re.escape(
+            "unknown split 'agents', expected one of ['agent', 'map', 'role']"
+        ),
     ):
         db.split_stats(conn, "agents")
 

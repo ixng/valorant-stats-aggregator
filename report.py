@@ -144,8 +144,8 @@ def parse_args(argv=None):
     parser.add_argument(
         "--split",
         choices=sorted(db.SPLITS) + ["side", "weapon"],
-        help="break the totals down by agent, by map, by attack and defence, "
-        "or by weapon",
+        help="break the totals down by agent, by role, by map, "
+        "by attack and defence, or by weapon",
     )
     parser.add_argument(
         "--account",
@@ -203,10 +203,10 @@ def print_split(conn, split, puuids, queue_id, season):
     for row in rows:
         print(format_row(row["split_value"], row))
 
-    if split == "agent":
+    if split in ("agent", "role"):
         print()
         print(
-            "matches counts games in which that agent was played, "
+            f"matches counts games in which that {split} was played, "
             "so these rows total more than the headline"
         )
 

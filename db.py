@@ -72,10 +72,16 @@ def create_maps_table(conn):
 
 
 def create_agents_table(conn):
+    """Agents, with the role match data never gives: it comes from agents.toml.
+
+    role is NULL for an agent the file does not list yet, and for the
+    placeholder the API sends in some modes.
+    """
     conn.execute(
         "CREATE TABLE IF NOT EXISTS agents "
         "(agent_id TEXT NOT NULL PRIMARY KEY, "
-        "name TEXT NOT NULL)"
+        "name TEXT NOT NULL, "
+        "role TEXT)"
     )
     conn.commit()
 
@@ -307,6 +313,46 @@ def prefill_maps(conn, maps):
     with conn:
         for map_id, name in maps:
             prefill_map(conn, map_id, name)
+
+
+# ----------------------------------------------------------------------------
+# Agent roles written from the config
+# ----------------------------------------------------------------------------
+
+
+def set_agent_roles(conn, agents):
+    """Give every stored agent its role from agents.toml.
+
+    Only agents already stored are touched: unlike maps, an agent nobody has
+    played has no row to show, and adding one would make a rebuild differ from
+    the file it rebuilds. So this runs after matches are stored, which is also
+    what gives an agent first seen in this run its role. The name stays the
+    one the API gave, and insert_agents never sets a role, so a match stored
+    later cannot clear one.
+    """
+    with conn:
+        conn.executemany(
+            "UPDATE agents SET role = :role WHERE agent_id = :agent_id",
+            [{"agent_id": agent_id, "role": role} for agent_id, _, role in agents],
+        )
+
+
+def agents_without_role(conn, queue_id="competitive"):
+    """Return the names of agents a tracked account played in this queue with no role.
+
+    What ingest.py warns about: an agent released since agents.toml was last
+    updated, whose matches --split role can only file under Unknown.
+    """
+    cursor = conn.execute(
+        "SELECT DISTINCT agents.name FROM agents "
+        "JOIN performances p ON p.agent_id = agents.agent_id "
+        "JOIN accounts a ON a.puuid = p.puuid "
+        "JOIN matches m ON m.match_id = p.match_id "
+        "WHERE agents.role IS NULL AND m.queue_id = :queue_id "
+        "ORDER BY agents.name",
+        {"queue_id": queue_id},
+    )
+    return [row[0] for row in cursor]
 
 
 # ----------------------------------------------------------------------------
@@ -567,6 +613,13 @@ SPLITS = {
         "join": "JOIN maps ON maps.map_id = m.map_id ",
         "group": "maps.name",
         "label": "maps.name",
+    },
+    # An agent with no role yet is grouped as Unknown rather than dropped, so
+    # the roles still cover every match the headline does.
+    "role": {
+        "join": "JOIN agents ON agents.agent_id = p.agent_id ",
+        "group": "COALESCE(agents.role, 'Unknown')",
+        "label": "COALESCE(agents.role, 'Unknown')",
     },
 }
 

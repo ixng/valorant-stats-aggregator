@@ -132,6 +132,8 @@ tag = "bossm"
 
 `weapons.toml` names the three weapon ids the API sends without a name: Chamber's Headhunter and Tour de Force, and Neon's Overdrive, each identified from who used it across the archive.
 
+`agents.toml` gives every agent its role (Controller, Duelist, Initiator or Sentinel), which match data never includes. If you play an agent it does not list yet, `ingest.py` names them at the end of every run until it is added.
+
 ---
 
 ## Usage
@@ -166,6 +168,7 @@ python report.py
 
 ```bash
 python report.py --split agent
+python report.py --split role
 python report.py --split map
 python report.py --split side
 python report.py --split weapon
@@ -205,7 +208,7 @@ curl -s https://valstats-api.ixng.workers.dev/stats/combined | grep -E 'season|m
 
 ## Tests and CI
 
-98 tests, run by GitHub Actions on every push and every pull request along with
+107 tests, run by GitHub Actions on every push and every pull request along with
 `ruff` and `black --check`.
 
 ```bash
@@ -214,11 +217,11 @@ pytest -v
 
 | File | Tests | What it covers |
 |---|---|---|
-| `tests/test_config.py` | 14 | Every way a config file can be malformed, and that the real weapons file loads |
-| `tests/test_db.py` | 35 | The per-match counting rule, choosing any subset of accounts, enemy-only damage, attack and defence, kills with a weapon against rounds carrying it, the queue and act filters, rank and peak rank, idempotency, the split allowlist, the foreign key pragma |
+| `tests/test_config.py` | 16 | Every way a config file can be malformed, a misspelt role, and that the real weapons and agents files load |
+| `tests/test_db.py` | 41 | The per-match counting rule, choosing any subset of accounts, enemy-only damage, attack and defence, kills with a weapon against rounds carrying it, roles and which agents lack one, the queue and act filters, rank and peak rank, idempotency, the split allowlist, the foreign key pragma |
 | `tests/test_ingest.py` | 19 | First bloods, and the round analysis: KAST and the trade window, enemy-only kills and damage, aces, flawless rounds, surrendered rounds, which side attacked, and how a weapon is named |
 | `tests/test_stats.py` | 12 | The formulas, per match, per side and per weapon, against figures worked out by hand, that no rounding happens, and the zero-denominator cases |
-| `tests/test_rebuild.py` | 5 | That the archive reproduces the database, fills a new column, and that a changed value is caught |
+| `tests/test_rebuild.py` | 6 | That the archive reproduces the database, fills a new column, gives agents their roles, and that a changed value is caught |
 | `tests/test_export.py` | 6 | What gets published per act, that ranks are never combined, and that the export loads into the Worker's schema |
 | `tests/test_report.py` | 7 | Rounding at display, including that a delta rounding to zero prints without a minus sign, and choosing accounts with `--account` |
 
@@ -313,6 +316,8 @@ The key decisions I had to make during this project listed as bullet points:
 
 **Weapons are counted two ways, kept apart -** `weapon_kills` holds the enemies each player killed with each weapon in each match, and `round_performances.weapon` the weapon they carried each round. They answer different questions: a Sheriff with few kills can still be carried through many lost eco rounds. In `--split weapon`, rounds, rnd%, kpr and adr cover the rounds a weapon was carried in and count every kill and all damage in them, whichever weapon made it. Kills are keyed by a weapon's name, not its id, because abilities share their slot's id: every ultimate kill arrives as id `Ultimate`, whoever's ultimate it was. Weapon kills sum exactly to the API's kill count in all 4,930 competitive player-matches.
 
+**Roles come from a config file, applied after matches are stored -** No match response says which role an agent is, so `agents.toml` holds them, taken from valorant-api.com's agent list. Unlike maps, roles are only given to agents a stored match contains, so an agent nobody has played has no row, and a rebuild still reproduces the old file exactly. An agent without a role is counted as Unknown in `--split role` rather than dropped, so the roles always add up to the headline; a check across every account and act confirms they do.
+
 **No extra indexes yet, chosen by measurement -** I ran `EXPLAIN QUERY PLAN` and timed every query the code runs on the real 647 matches. An index on `performances(puuid)` made the every-act views about 1 ms faster, but SQLite then started the per-act queries from it, reading an account's rows across every act and discarding most of them, which nearly doubled the export (59 ms to 107 ms). Indexes on `matches(season)`, `matches(queue_id, season)` and `matches(started_at)` were unused or made no difference. So none were added. `performances(puuid)` should pay off once many users' matches make one account a small slice of the table, so it gets measured again then.
 
 **Planner statistics are refreshed after every write -** `ANALYZE` stores row counts so SQLite picks a sensible order to join the tables in. It is the biggest single speed-up in the project: run at the end of `ingest.py` and `rebuild.py`, it took the export from 326 ms to 59 ms on the same data. Ranking only the tracked accounts in `standings`, instead of all ten players and then discarding nine, took it from about 390 ms to 326 ms, and together with a freshly rebuilt file the export is now 34 ms.
@@ -371,7 +376,7 @@ Matches do leave the window eventually, so each raw response is still archived a
 
 | | |
 |---|---|
-| `accounts.toml`, `maps.toml`, `weapons.toml` | the accounts to track, the map lookup table, and names for nameless weapon ids |
+| `accounts.toml`, `maps.toml`, `weapons.toml`, `agents.toml` | the accounts to track, the map lookup table, names for nameless weapon ids, and every agent's role |
 | `worker/` | the Cloudflare Worker and its D1 schema |
 | `tests/` | pytest suite, with one-defect config fixtures |
 | `.github/workflows/` | the CI workflow |
