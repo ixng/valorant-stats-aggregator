@@ -39,6 +39,13 @@ class InvalidApiKey(ApiError):
     """
 
 
+class MatchNotFound(ApiError):
+    """Raised when the API has no match with this id (404)
+
+    Retrying will not help; the match is either mistyped or not held by the API.
+    """
+
+
 class RequestFailed(ApiError):
     """Raised when a request keeps failing after MAX_ATTEMPTS (429, 5xx, timeouts)
 
@@ -66,14 +73,25 @@ def fetch_matches(puuid, api_key, start, size):
     return data
 
 
+def fetch_match(match_id, api_key):
+    """Return one match by id, in the same shape as an item of fetch_matches.
+
+    For matches an account's list leaves out, which this endpoint may still serve.
+    """
+    path = f"valorant/v4/match/eu/{match_id}"
+    return request(path, api_key, not_found=MatchNotFound)
+
+
 # ----------------------------------------------------------------------------
 # The shared request path
 # ----------------------------------------------------------------------------
 
 
-def request(path, api_key, params=None):
+def request(path, api_key, params=None, not_found=AccountNotFound):
     """Send a GET to the API, respecting the rate limit and retrying transient failures.
-    Returns the parsed response. Raises on a permanent failure or after MAX_ATTEMPTS."""
+    Returns the parsed response. Raises on a permanent failure or after MAX_ATTEMPTS.
+    not_found is the exception a 404 raises, since what was not found depends on
+    the endpoint."""
 
     global _last_request_at
     url = f"{BASE_URL}/{path}"
@@ -103,7 +121,7 @@ def request(path, api_key, params=None):
             if status_code == 401:
                 raise InvalidApiKey("The API key you sent has been rejected")
             if status_code == 404:
-                raise AccountNotFound(f"The account was not found, path: {path}")
+                raise not_found(f"Nothing was found at {path}")
             if status_code == 429 or status_code >= 500:
                 failure = f"{status_code} ERROR"
                 retry_after = response.headers.get("Retry-After")

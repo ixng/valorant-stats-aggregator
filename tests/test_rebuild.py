@@ -183,3 +183,32 @@ def test_rebuild_gives_agents_their_roles(old_path):
     target.close()
 
     assert (row["split_value"], row["kills"]) == ("Duelist", 42)
+
+
+def test_rebuild_carries_each_accounts_synced_through(old_path):
+    """Without it, the first ingest after a rebuild sweeps every account's whole window."""
+    conn = db.connect(old_path)
+    db.set_synced_through(conn, ME, "2026-09-01T12:00:00.38Z")
+    conn.close()
+
+    source = db.connect(old_path)
+    target = db.connect(":memory:")
+    rebuild.rebuild(source, target, MAPS)
+    source.close()
+
+    assert db.synced_through(target, ME) == "2026-09-01T12:00:00.38Z"
+    assert rebuild.differences(target, old_path) == []
+
+
+def test_rebuild_accepts_a_source_from_before_synced_through(old_path):
+    conn = db.connect(old_path)
+    conn.execute("ALTER TABLE accounts DROP COLUMN synced_through")
+    conn.close()
+
+    source = db.connect(old_path)
+    target = db.connect(":memory:")
+    rebuild.rebuild(source, target, MAPS)
+    source.close()
+
+    assert db.synced_through(target, ME) is None
+    assert rebuild.differences(target, old_path) == []

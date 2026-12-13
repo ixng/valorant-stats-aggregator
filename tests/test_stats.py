@@ -222,3 +222,46 @@ def test_a_weapon_never_carried_has_a_kill_share_and_no_round_rates():
     assert derived["round_win_rate"] is None
     assert derived["kpr"] is None
     assert derived["adr"] is None
+
+
+# ----------------------------------------------------------------------------
+# An agent's best map
+# ----------------------------------------------------------------------------
+
+
+def map_row(name, matches, wins, kills=20, deaths=20):
+    return {
+        **BASELINE,
+        "map": name,
+        "matches": matches,
+        "wins": wins,
+        "kills": kills,
+        "deaths": deaths,
+    }
+
+
+def test_best_map_needs_the_minimum_matches():
+    """A 2-0 map has the best win rate, but too few matches to count."""
+    rows = [map_row("Ascent", 2, 2), map_row("Bind", 10, 6), map_row("Haven", 5, 2)]
+
+    assert stats.best_map(rows) == "Bind"
+    assert stats.best_map(rows, min_matches=1) == "Ascent"
+
+
+def test_best_map_ties_go_to_more_matches_then_kd():
+    by_matches = [map_row("Ascent", 6, 3), map_row("Bind", 10, 5)]
+    by_kd = [map_row("Ascent", 10, 5, kills=20), map_row("Bind", 10, 5, kills=30)]
+
+    assert stats.best_map(by_matches) == "Bind"
+    assert stats.best_map(by_kd) == "Bind"
+
+
+def test_no_deaths_ranks_above_any_kd():
+    rows = [map_row("Ascent", 5, 3, kills=90), map_row("Bind", 5, 3, deaths=0)]
+
+    assert stats.best_map(rows) == "Bind"
+
+
+def test_no_map_with_enough_matches_has_no_best():
+    assert stats.best_map([map_row("Ascent", 4, 4)]) is None
+    assert stats.best_map([]) is None

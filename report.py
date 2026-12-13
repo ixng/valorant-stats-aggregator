@@ -135,17 +135,109 @@ def format_standing(label, standing):
     )
 
 
+SERIES_HEADING = (
+    f"{'played (UTC)':16} "
+    f"{'account':{LABEL_WIDTH}} "
+    f"{'agent':10} "
+    f"{'map':10} "
+    f"{'result':>7} "
+    f"{'k/d/a':>9} "
+    f"{'k/d':>5} "
+    f"{'acs':>6} "
+    f"{'adr':>6} "
+    f"{'hs%':>5}"
+)
+
+
+def format_appearance(row):
+    """Return one line for one appearance from db.match_series."""
+    derived = stats.derive(row)
+    if row["wins"]:
+        outcome = "W"
+    elif row["team_rounds_won"] == row["team_rounds_lost"]:
+        outcome = "D"
+    else:
+        outcome = "L"
+    result = f"{outcome} {row['team_rounds_won']}-{row['team_rounds_lost']}"
+    line = f"{row['kills']}/{row['deaths']}/{row['assists']}"
+    return (
+        f"{row['started_at'][:16].replace('T', ' '):16} "
+        f"{row['name'] + '#' + row['tag']:{LABEL_WIDTH}} "
+        f"{row['agent']:10} "
+        f"{row['map']:10} "
+        f"{result:>7} "
+        f"{line:>9} "
+        f"{_cell(derived['kd'], 5, 2)} "
+        f"{_cell(derived['acs'], 6, 1)} "
+        f"{_cell(derived['adr'], 6, 1)} "
+        f"{_cell(derived['hs_percent'], 5, 1)}"
+    )
+
+
+BLOCKS = "▁▂▃▄▅▆▇█"
+
+
+def sparkline(values):
+    """Return one block per value, scaled from the lowest value to the highest.
+
+    None, a match with no shots, is a space. Equal values all get the middle
+    block, since there is no spread to show.
+    """
+    known = [value for value in values if value is not None]
+    low, high = (min(known), max(known)) if known else (0, 0)
+
+    def block(value):
+        if value is None:
+            return " "
+        if high == low:
+            return BLOCKS[len(BLOCKS) // 2]
+        return BLOCKS[round((value - low) / (high - low) * (len(BLOCKS) - 1))]
+
+    return "".join(block(value) for value in values)
+
+
+def describe_range(start, end):
+    """Return the time range in words, from bounds as db.time_bound gives them."""
+
+    def short(bound):
+        return bound.removesuffix("T00:00:00").replace("T", " ")
+
+    if start and end:
+        return f"from {short(start)} to before {short(end)} UTC"
+    if start:
+        return f"from {short(start)} UTC"
+    if end:
+        return f"before {short(end)} UTC"
+    return "any date"
+
+
+def positive(text):
+    """argparse type for a count that must be at least 1."""
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description="Print the stats already stored by ingest.py. Reads the local "
         "database only and makes no API calls."
     )
 
-    parser.add_argument(
+    view = parser.add_mutually_exclusive_group()
+    view.add_argument(
         "--split",
-        choices=sorted(db.SPLITS) + ["side", "weapon"],
-        help="break the totals down by agent, by role, by map, "
-        "by attack and defence, or by weapon",
+        choices=sorted(db.SPLITS) + ["agent-map", "side", "weapon"],
+        help="break the totals down by agent, role, map, month or act, by each "
+        "agent's maps, by attack and defence, or by weapon",
+    )
+    view.add_argument(
+        "--recent",
+        type=positive,
+        metavar="N",
+        help="list the N most recent matches one by one, with a line of hs%% "
+        "over them",
     )
     parser.add_argument(
         "--account",
@@ -163,6 +255,16 @@ def parse_args(argv=None):
         help='one act, such as "e11a5", or "latest" for the most recent; '
         "omit to combine every act",
     )
+    parser.add_argument(
+        "--start",
+        help="only matches from this UTC date or time on, such as 2026-09-01 "
+        "or 2026-09-01T18:00",
+    )
+    parser.add_argument(
+        "--end",
+        help="only matches before this UTC date or time; --end 2026-10-01 "
+        "keeps all of 30 September",
+    )
     return parser.parse_args(argv)
 
 
@@ -171,7 +273,11 @@ def parse_args(argv=None):
 # ----------------------------------------------------------------------------
 
 
-def print_headline(conn, accounts, queue_id, season):
+# Every table below takes filters: the queue_id, season, start and end the
+# db queries share, as keywords.
+
+
+def print_headline(conn, accounts, filters):
     """Print one row per account, with a combined row first when there is more than one.
 
     The combined row covers exactly the accounts listed, which may be a subset.
@@ -179,26 +285,27 @@ def print_headline(conn, accounts, queue_id, season):
     print(heading("account"))
     puuids = [account["puuid"] for account in accounts]
     if len(accounts) > 1:
-        totals = db.headline_stats(conn, puuids, queue_id, season)
+        totals = db.headline_stats(conn, puuids, **filters)
         print(format_row("combined", totals))
     for account in accounts:
         label = f"{account['name']}#{account['tag']}"
-        totals = db.headline_stats(conn, [account["puuid"]], queue_id, season)
+        totals = db.headline_stats(conn, [account["puuid"]], **filters)
         print(format_row(label, totals))
 
 
-def print_standings(conn, accounts, season):
+def print_standings(conn, accounts, filters):
     """Print each account's rank, peak rank and level. Ranks are always competitive."""
     print(f"{'account':{LABEL_WIDTH}} {'rank':>13} {'peak':>13} {'level':>5}")
     puuids = [account["puuid"] for account in accounts]
-    for standing in db.standings(conn, puuids, season):
+    dates = {key: filters[key] for key in ("season", "start", "end")}
+    for standing in db.standings(conn, puuids, **dates):
         label = f"{standing['name']}#{standing['tag']}"
         print(format_standing(label, standing))
 
 
-def print_split(conn, split, puuids, queue_id, season):
-    """Print one row per agent or per map, most played first."""
-    rows = db.split_stats(conn, split, puuids, queue_id, season)
+def print_split(conn, split, puuids, filters):
+    """Print one row per value of the split: most played first, or oldest first for a trend."""
+    rows = db.split_stats(conn, split, puuids, **filters)
     print(heading(split))
     for row in rows:
         print(format_row(row["split_value"], row))
@@ -211,19 +318,64 @@ def print_split(conn, split, puuids, queue_id, season):
         )
 
 
-def print_sides(conn, puuids, queue_id, season):
+def print_agent_maps(conn, puuids, filters):
+    """Print each agent, most played first, with its maps under it and the best one starred."""
+    agents = db.split_stats(conn, "agent", puuids, **filters)
+    maps = {}
+    for row in db.agent_map_stats(conn, puuids, **filters):
+        maps.setdefault(row["agent"], []).append(row)
+
+    print(heading("agent / map"))
+    for agent in agents:
+        print(format_row(agent["split_value"], agent))
+        rows = maps.get(agent["split_value"], [])
+        best = stats.best_map(rows)
+        for row in rows:
+            marker = "*" if row["map"] == best else " "
+            print(format_row(f" {marker} {row['map']}", row))
+
+    print()
+    print(
+        f"* marks each agent's best map: the highest win% among maps with at "
+        f"least {stats.BEST_MAP_MIN_MATCHES}"
+    )
+    print("matches, ties going to more matches, then k/d. An agent with no such")
+    print("map has none marked")
+
+
+def print_recent(conn, puuids, filters, count):
+    """Print the latest matches one by one, newest first, then hs% over them as a sparkline."""
+    rows = db.match_series(conn, puuids, **filters, limit=count)
+    if not rows:
+        print("no matches")
+        return
+
+    print(SERIES_HEADING)
+    for row in rows:
+        print(format_appearance(row))
+
+    oldest_first = [stats.derive(row)["hs_percent"] for row in reversed(rows)]
+    known = [value for value in oldest_first if value is not None]
+    print()
+    print(f"hs% by match, oldest to newest: {sparkline(oldest_first)}")
+    if known:
+        print(f"from {min(known):.1f} ({BLOCKS[0]}) to {max(known):.1f} ({BLOCKS[-1]})")
+    print("a match two chosen accounts played together is listed once for each")
+
+
+def print_sides(conn, puuids, filters):
     """Print attack and defence. Every figure is per round, not per match."""
     print(SIDE_HEADING)
-    for row in db.side_stats(conn, puuids, queue_id, season):
+    for row in db.side_stats(conn, puuids, **filters):
         print(format_side(row))
     print()
     print("rounds a chosen account played count once each, so two of them in")
     print("one round count it twice, as rounds do in the headline")
 
 
-def print_weapons(conn, puuids, queue_id, season):
+def print_weapons(conn, puuids, filters):
     """Print kills per weapon, then how the rounds carrying each one went."""
-    rows = db.weapon_stats(conn, puuids, queue_id, season)
+    rows = db.weapon_stats(conn, puuids, **filters)
     all_kills = sum(row["kills"] for row in rows)
     print(WEAPON_HEADING)
     for row in rows:
@@ -264,9 +416,19 @@ def main(argv=None):
     """Print the stored stats for the configured accounts.
 
     Returns 0 once something was printed, or 1 if an --account named an
-    account that is not stored or --season named an act with no stored matches.
+    account that is not stored, --season named an act with no stored matches,
+    or --start and --end are not dates or not in order.
     """
     args = parse_args(argv)
+
+    try:
+        start, end = db.time_bound(args.start), db.time_bound(args.end)
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 1
+    if start and end and start >= end:
+        print("--start must be before --end", file=sys.stderr)
+        return 1
 
     conn = db.connect(config.DB_PATH)
     try:
@@ -300,17 +462,25 @@ def main(argv=None):
             return 1
 
         chosen = f"{len(accounts)} of {len(stored)} accounts"
-        print(f"{args.queue}, {season or 'every act'}, {chosen}")
-        if args.split == "side":
-            print_sides(conn, puuids, args.queue, season)
+        print(
+            f"{args.queue}, {season or 'every act'}, {describe_range(start, end)}, "
+            f"{chosen}"
+        )
+        filters = {"queue_id": args.queue, "season": season, "start": start, "end": end}
+        if args.recent:
+            print_recent(conn, puuids, filters, args.recent)
+        elif args.split == "side":
+            print_sides(conn, puuids, filters)
         elif args.split == "weapon":
-            print_weapons(conn, puuids, args.queue, season)
+            print_weapons(conn, puuids, filters)
+        elif args.split == "agent-map":
+            print_agent_maps(conn, puuids, filters)
         elif args.split:
-            print_split(conn, args.split, puuids, args.queue, season)
+            print_split(conn, args.split, puuids, filters)
         else:
-            print_headline(conn, accounts, args.queue, season)
+            print_headline(conn, accounts, filters)
             print()
-            print_standings(conn, accounts, season)
+            print_standings(conn, accounts, filters)
     finally:
         conn.close()
 

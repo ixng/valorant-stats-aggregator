@@ -68,9 +68,15 @@ def rebuild(source, target, maps, agents=()):
     db.create_tables(target)
     db.prefill_maps(target, maps)
 
+    # synced_through is copied too, so the first ingest after a rebuild still
+    # stops early. A source from before the column has nothing to copy.
+    carries_sync = "synced_through" in columns(source, "accounts")
     with target:
         for account in db.all_accounts(source):
             db.save_account(target, account["puuid"], account["name"], account["tag"])
+            if carries_sync:
+                synced = db.synced_through(source, account["puuid"])
+                db.set_synced_through(target, account["puuid"], synced)
 
     replayed = 0
     for match in archived_matches(source):

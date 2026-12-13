@@ -59,6 +59,11 @@ STANDINGS_COLUMNS = (
 
 SEASONS_COLUMNS = ("season", "matches", "first_played", "last_played")
 
+# The splits the Worker serves. Named rather than read from db.SPLITS, so a new
+# split, such as the month and act trends, is not published until the Worker
+# has a route for it.
+PUBLISHED_SPLITS = ("agent", "map", "role")
+
 # Where the sums start in TOTALS_COLUMNS, after the four key columns.
 KEY_COLUMNS = 4
 
@@ -103,7 +108,7 @@ def collect_totals(conn):
             overall = db.headline_stats(conn, puuids, QUEUE_ID, season)
             rows.append(totals_row(name, published, "overall", "", overall))
 
-            for split in sorted(db.SPLITS):
+            for split in PUBLISHED_SPLITS:
                 for totals in db.split_stats(conn, split, puuids, QUEUE_ID, season):
                     value = totals["split_value"]
                     rows.append(totals_row(name, published, split, value, totals))

@@ -3,8 +3,11 @@ import collections
 import functools
 import json
 import pathlib
+import re
 import sys
+import uuid
 import zlib
+from datetime import datetime
 
 import api
 import config
@@ -12,7 +15,9 @@ import db
 import resolve
 
 MAX_CONSECUTIVE_PAGE_FAILURES = 3
-MAX_PAGES = 50
+# A backstop, not a limit anyone should reach: the largest account's whole
+# window was 466 matches, so 50 pages of 10 left almost no room.
+MAX_PAGES = 100
 SIZE = 10
 
 
@@ -556,6 +561,16 @@ def load_archive(conn, directory):
 # ----------------------------------------------------------------------------
 
 
+def moment(started_at):
+    """Read a match's started_at as a datetime.
+
+    The API trims the fraction of a second to 1-3 digits, so two of these
+    texts in the same second do not compare correctly as text: ".38Z" sorts
+    after ".381Z". As datetimes they do.
+    """
+    return datetime.fromisoformat(started_at)
+
+
 def recover_page(conn, puuid, api_key, start, label):
     """Refetch one page's offsets one at a time, after the page as a whole failed.
 
@@ -564,10 +579,11 @@ def recover_page(conn, puuid, api_key, start, label):
     because the request that would reveal its match_id is the one that fails, and its
     offset moves as new matches are played, so this runs afresh each time.
 
-    Returns (saved, skipped).
+    Returns (saved, skipped, matches), matches being those it saved.
     """
     saved = 0
     skipped = 0
+    matches = []
 
     for offset in range(start, start + SIZE):
         try:
@@ -581,19 +597,31 @@ def recover_page(conn, puuid, api_key, start, label):
             break
 
         save_match(conn, page[0])
+        matches.append(page[0])
         saved += 1
 
-    return saved, skipped
+    return saved, skipped, matches
 
 
 def ingest_account(conn, puuid, api_key, label, full=False):
     """Fetch and store this account's matches that are not already stored.
 
     Pages from newest to oldest until a page comes back empty or short, up to
-    MAX_PAGES as a backstop. Normally it also stops at the first page whose matches
-    are all already stored, since matches arrive newest first and everything behind
-    such a page is older. Passing full keeps going to the end of the window instead,
-    which is how a gap left by an interrupted run gets healed.
+    MAX_PAGES as a backstop. Normally it also stops at the first page that is all
+    stored and reaches back to the account's synced_through time: everything
+    older was swept on an earlier run. Passing full keeps going to the end of
+    the window instead.
+
+    "All stored" alone is not enough. Accounts that queue together store each
+    other's matches, so a page of games shared with an account ingested earlier
+    is all stored while this account's solo games behind it are not. Stopping
+    there is how 11 of one account's games went missing.
+
+    synced_through is moved up to the newest match seen only when the run
+    finishes: the window's end, or the stop above. A run that gives up or hits
+    the page cap leaves it, so the next run looks again rather than skipping
+    what this one never reached. With no time stored yet, the run sweeps the
+    whole window.
 
     Returns (saved, skipped). AccountNotFound and InvalidApiKey propagate, since neither
     improves on the next page.
@@ -601,6 +629,17 @@ def ingest_account(conn, puuid, api_key, label, full=False):
     saved = 0
     skipped = 0
     consecutive_failures = 0
+    finished = False
+    synced = db.synced_through(conn, puuid)
+    newest = None
+
+    def note(matches):
+        nonlocal newest
+        for match in matches:
+            started_at = match["metadata"]["started_at"]
+            if newest is None or moment(started_at) > moment(newest):
+                newest = started_at
+
     for page_num in range(MAX_PAGES):
         start = page_num * SIZE
 
@@ -612,9 +651,12 @@ def ingest_account(conn, puuid, api_key, label, full=False):
                 "recovering it one match at a time",
                 file=sys.stderr,
             )
-            page_saved, page_skipped = recover_page(conn, puuid, api_key, start, label)
+            page_saved, page_skipped, recovered = recover_page(
+                conn, puuid, api_key, start, label
+            )
             saved += page_saved
             skipped += page_skipped
+            note(recovered)
 
             consecutive_failures += 1
             if consecutive_failures >= MAX_CONSECUTIVE_PAGE_FAILURES:
@@ -627,6 +669,7 @@ def ingest_account(conn, puuid, api_key, label, full=False):
 
         consecutive_failures = 0
         if not page:
+            finished = True
             break
 
         page_ids = [match["metadata"]["match_id"] for match in page]
@@ -635,18 +678,66 @@ def ingest_account(conn, puuid, api_key, label, full=False):
         for match in page:
             save_match(conn, match)
             saved += 1
+        note(page)
 
-        if len(known) == len(page) and not full:
+        oldest = min(moment(match["metadata"]["started_at"]) for match in page)
+        reached = synced is not None and oldest <= moment(synced)
+        if len(known) == len(page) and reached and not full:
             pages = page_num + 1
             print(f"{label}: caught up after {pages} page{'s' if pages > 1 else ''}")
+            finished = True
             break
 
         if len(page) < SIZE:
+            finished = True
             break
     else:
         print(f"{label}: stopped at the {MAX_PAGES} page cap", file=sys.stderr)
 
+    moved_on = newest is not None and (
+        synced is None or moment(newest) > moment(synced)
+    )
+    if finished and moved_on:
+        db.set_synced_through(conn, puuid, newest)
+
     return saved, skipped
+
+
+def ingest_matches(conn, match_ids, api_key):
+    """Fetch and store these matches by id, for games an account's list leaves out.
+
+    The API's list for an account can skip matches it still serves by id, so
+    this is how a game known only from elsewhere, such as Tracker.gg, is
+    recovered. Stored exactly as a match from the list is, archive included,
+    so a rebuild keeps it. Ids already stored are not fetched again.
+
+    Returns how many could not be fetched.
+    """
+    tracked = {account["puuid"] for account in db.all_accounts(conn)}
+    known = db.known_match_ids(conn, list(match_ids))
+    failed = 0
+
+    for match_id in match_ids:
+        if match_id in known:
+            print(f"{match_id}: already stored")
+            continue
+        try:
+            match = api.fetch_match(match_id, api_key)
+        except (api.MatchNotFound, api.RequestFailed) as e:
+            print(f"{match_id}: not stored ({e})", file=sys.stderr)
+            failed += 1
+            continue
+
+        save_match(conn, match)
+        players = {player["puuid"] for player in match.get("players") or []}
+        played = "" if players & tracked else ", though no tracked account played it"
+        metadata = match["metadata"]
+        print(
+            f"{match_id}: stored, {queue_id(metadata)} on "
+            f"{metadata['map']['name']}, {metadata['started_at']}{played}"
+        )
+
+    return failed
 
 
 # ----------------------------------------------------------------------------
@@ -654,15 +745,41 @@ def ingest_account(conn, puuid, api_key, label, full=False):
 # ----------------------------------------------------------------------------
 
 
+UUID_PATTERN = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE
+)
+
+
+def match_id(text):
+    """argparse type: a match id, or a link containing one, such as a Tracker.gg match page.
+
+    Only a well-formed UUID is accepted, so nothing else from the command line
+    reaches the request path.
+    """
+    found = UUID_PATTERN.findall(text)
+    if len(found) != 1:
+        raise argparse.ArgumentTypeError(f"no single match id in {text!r}")
+    return str(uuid.UUID(found[0]))
+
+
 def parse_args(argv=None):
     """Read the command line. Returns the parsed arguments."""
     parser = argparse.ArgumentParser(
         description="Fetch Valorant matches for every configured account and store them."
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--full",
         action="store_true",
         help="sweep each account's whole window instead of stopping at matches already stored",
+    )
+    mode.add_argument(
+        "--match",
+        action="append",
+        type=match_id,
+        metavar="ID",
+        help="fetch only this match, by id or by a link containing it such as its "
+        "Tracker.gg page; repeat for several. For games an account's list leaves out",
     )
     return parser.parse_args(argv)
 
@@ -672,6 +789,8 @@ def main(argv=None):
 
     Reports fetched, new and unavailable counts per account, keeps going when one
     account fails, and returns 1 if any did so the caller can exit non-zero.
+    With --match, fetches only those matches instead, and returns 1 if any
+    could not be stored.
     """
     args = parse_args(argv)
 
@@ -684,6 +803,14 @@ def main(argv=None):
         db.create_tables(conn)
         db.prefill_maps(conn, config.load_maps(config.MAP_PATH))
         agents = config.load_agents(config.AGENT_PATH)
+
+        if args.match:
+            try:
+                failures = ingest_matches(conn, args.match, api_key)
+            except api.InvalidApiKey as e:
+                print(f" ERROR: {e}", file=sys.stderr)
+                sys.exit(1)
+            accounts = []
 
         for name, tag in accounts:
             label = f"{name}#{tag}"
@@ -707,8 +834,11 @@ def main(argv=None):
                 print(f" ERROR: {e}", file=sys.stderr)
                 sys.exit(1)
 
-        mode = "full sweep" if args.full else "stopping at stored matches"
-        print(f"{total_matches} new matches across {len(accounts)} accounts ({mode})")
+        if not args.match:
+            mode = "full sweep" if args.full else "stopping at stored matches"
+            print(
+                f"{total_matches} new matches across {len(accounts)} accounts ({mode})"
+            )
         db.set_agent_roles(conn, agents)
         db.refresh_statistics(conn)
         for agent in db.agents_without_role(conn):
