@@ -548,3 +548,54 @@ def test_a_stored_match_is_not_fetched_again(conn, by_id):
 def test_match_and_full_cannot_be_combined():
     with pytest.raises(SystemExit):
         ingest.parse_args(["--full", "--match", MATCH_ID])
+
+
+# ----------------------------------------------------------------------------
+# Exporting, and publishing, after a run
+# ----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def publishing(monkeypatch):
+    """Record the export and any command run, instead of writing or publishing."""
+    calls = {"exports": 0, "commands": [], "exit": 0}
+
+    def export():
+        calls["exports"] += 1
+        return 0
+
+    def run(command, cwd, check):
+        calls["commands"].append((command, cwd))
+        return ingest.subprocess.CompletedProcess(command, calls["exit"])
+
+    monkeypatch.setattr(ingest.export_d1, "main", export)
+    monkeypatch.setattr(ingest.subprocess, "run", run)
+    return calls
+
+
+def test_every_run_exports_and_only_publish_loads_it(publishing):
+    assert ingest.export_and_publish(publish=False, failures=0)
+    assert publishing["exports"] == 1
+    assert publishing["commands"] == []
+
+    assert ingest.export_and_publish(publish=True, failures=0)
+    command, cwd = publishing["commands"][0]
+    assert command[:5] == ("npx", "wrangler", "d1", "execute", "valstats")
+    assert "--remote" in command
+    assert cwd == ingest.config.OUT_PATH.parent
+
+
+def test_a_run_with_a_failed_account_is_exported_but_not_published(publishing, capsys):
+    """Quietly short figures on the public API are worse than slightly stale ones."""
+    assert not ingest.export_and_publish(publish=True, failures=1)
+
+    assert publishing["exports"] == 1
+    assert publishing["commands"] == []
+    assert "not publishing: 1 account failed" in capsys.readouterr().err
+
+
+def test_a_failed_push_is_reported(publishing, capsys):
+    publishing["exit"] = 1
+
+    assert not ingest.export_and_publish(publish=True, failures=0)
+    assert "wrangler exited 1" in capsys.readouterr().err

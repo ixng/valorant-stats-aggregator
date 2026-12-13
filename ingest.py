@@ -4,6 +4,7 @@ import functools
 import json
 import pathlib
 import re
+import subprocess
 import sys
 import uuid
 import zlib
@@ -12,6 +13,7 @@ from datetime import datetime
 import api
 import config
 import db
+import export_d1
 import resolve
 
 MAX_CONSECUTIVE_PAGE_FAILURES = 3
@@ -745,6 +747,58 @@ def ingest_matches(conn, match_ids, api_key):
 # ----------------------------------------------------------------------------
 
 
+# Loads the export into the published D1 database, run from worker/. -y answers
+# wrangler's "the database will be unavailable while this runs" prompt.
+PUBLISH_COMMAND = (
+    "npx",
+    "wrangler",
+    "d1",
+    "execute",
+    "valstats",
+    "--remote",
+    "--file",
+    "stats.sql",
+    "-y",
+)
+
+
+def export_and_publish(publish, failures):
+    """Write the D1 export, and with publish, load it into D1. Returns True if all went.
+
+    The export is written after every run: it is local and takes a fraction of
+    a second, so the file on disk is never older than the database. Publishing
+    changes the public API, so it is asked for with --publish, and is refused
+    after a run in which any account failed: those figures would be quietly
+    short, which is worse than slightly stale.
+    """
+    if export_d1.main() != 0:
+        return False
+    if not publish:
+        return True
+    if failures:
+        print(
+            f"not publishing: {failures} account{'s' if failures > 1 else ''} failed "
+            "this run, so the export may be missing matches",
+            file=sys.stderr,
+        )
+        return False
+
+    try:
+        result = subprocess.run(
+            PUBLISH_COMMAND, cwd=config.OUT_PATH.parent, check=False
+        )
+    except FileNotFoundError:
+        print("not published: npx was not found; is Node installed?", file=sys.stderr)
+        return False
+    if result.returncode != 0:
+        print(
+            f"publishing failed, wrangler exited {result.returncode}", file=sys.stderr
+        )
+        return False
+    print("published to D1")
+    return True
+
+
 UUID_PATTERN = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE
 )
@@ -781,6 +835,12 @@ def parse_args(argv=None):
         help="fetch only this match, by id or by a link containing it such as its "
         "Tracker.gg page; repeat for several. For games an account's list leaves out",
     )
+    parser.add_argument(
+        "--publish",
+        action="store_true",
+        help="after writing the export, load it into the published D1 database; "
+        "skipped if any account failed",
+    )
     return parser.parse_args(argv)
 
 
@@ -790,7 +850,8 @@ def main(argv=None):
     Reports fetched, new and unavailable counts per account, keeps going when one
     account fails, and returns 1 if any did so the caller can exit non-zero.
     With --match, fetches only those matches instead, and returns 1 if any
-    could not be stored.
+    could not be stored. Either way it then writes the D1 export, and with
+    --publish loads it, returning 1 if either step did not happen.
     """
     args = parse_args(argv)
 
@@ -851,10 +912,10 @@ def main(argv=None):
     finally:
         conn.close()
 
-    if failures > 0:
+    exported = export_and_publish(args.publish, failures)
+    if failures > 0 or not exported:
         return 1
-    else:
-        return 0
+    return 0
 
 
 if __name__ == "__main__":
