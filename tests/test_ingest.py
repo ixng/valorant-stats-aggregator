@@ -1,5 +1,9 @@
-"""Tests for the values ingest.py works out itself rather than reading from the API."""
+"""Tests for the values ingest.py works out itself, and for how it pages the API."""
 
+import pytest
+
+import api
+import db
 import ingest
 
 ME = "puuid-me"
@@ -323,3 +327,224 @@ def test_the_weapon_carried_is_recorded_and_a_missing_one_is_none():
     assert rows[(0, "blue-1")]["weapon"] == "Vandal"
     assert rows[(0, "blue-2")]["weapon"] is None
     assert rows[(0, "red-1")]["weapon"] is None
+
+
+# ----------------------------------------------------------------------------
+# Paging an account's history, and where it stops
+# ----------------------------------------------------------------------------
+
+
+def history(count):
+    """count matches, newest first, one hour apart, as the API pages them."""
+    return [
+        {
+            "metadata": {
+                "match_id": f"match-{position:02d}",
+                "started_at": f"2026-09-{28 - position // 24:02d}T"
+                f"{23 - position % 24:02d}:00:00.38Z",
+            }
+        }
+        for position in range(count)
+    ]
+
+
+def store(conn, match):
+    """Stand-in for save_match: only the row known_match_ids looks for."""
+    db.insert_match(
+        conn,
+        {
+            "match_id": match["metadata"]["match_id"],
+            "map_id": "map-ascent",
+            "queue_id": "competitive",
+            "started_at": match["metadata"]["started_at"],
+            "season": "e11a5",
+        },
+    )
+    conn.commit()
+
+
+@pytest.fixture
+def feed(monkeypatch):
+    """Serve a history through api.fetch_matches, counting the requests made."""
+    served = {"matches": [], "requests": 0, "fail": False}
+
+    def fetch_matches(puuid, api_key, start, size):
+        served["requests"] += 1
+        if served["fail"]:
+            raise api.RequestFailed("unavailable")
+        return served["matches"][start : start + size]
+
+    monkeypatch.setattr(api, "fetch_matches", fetch_matches)
+    monkeypatch.setattr(ingest, "save_match", store)
+    return served
+
+
+def stored_ids(conn):
+    return {row[0] for row in conn.execute("SELECT match_id FROM matches")}
+
+
+def test_the_first_run_sweeps_everything_and_records_the_newest(conn, feed):
+    feed["matches"] = history(25)
+
+    ingest.ingest_account(conn, ME, "key", "me#tag")
+
+    assert len(stored_ids(conn)) == 25
+    assert feed["requests"] == 3
+    assert db.synced_through(conn, ME) == feed["matches"][0]["metadata"]["started_at"]
+
+
+def test_a_page_of_a_partners_games_does_not_stop_the_sweep(conn, feed, capsys):
+    """The bug: 10 games shared with an account ingested first, then solo games behind them.
+
+    The old rule stopped at the first page that was all stored, so the solo
+    games were never fetched.
+    """
+    feed["matches"] = history(25)
+    for match in feed["matches"][:10] + feed["matches"][20:]:
+        store(conn, match)
+    db.set_synced_through(conn, ME, feed["matches"][20]["metadata"]["started_at"])
+
+    ingest.ingest_account(conn, ME, "key", "me#tag")
+
+    assert len(stored_ids(conn)) == 25
+    assert "caught up after 3 pages" in capsys.readouterr().out
+    assert db.synced_through(conn, ME) == feed["matches"][0]["metadata"]["started_at"]
+
+
+def test_a_caught_up_account_stops_after_one_page(conn, feed):
+    feed["matches"] = history(25)
+    for match in feed["matches"]:
+        store(conn, match)
+    db.set_synced_through(conn, ME, feed["matches"][0]["metadata"]["started_at"])
+
+    ingest.ingest_account(conn, ME, "key", "me#tag")
+
+    assert feed["requests"] == 1
+
+
+def test_a_run_that_gives_up_leaves_synced_through_alone(conn, feed):
+    """Otherwise the next run would stop before the pages this one never reached."""
+    feed["matches"] = history(25)
+    feed["fail"] = True
+
+    ingest.ingest_account(conn, ME, "key", "me#tag")
+
+    assert db.synced_through(conn, ME) is None
+
+
+def test_a_run_stopped_by_the_page_cap_leaves_synced_through_alone(
+    conn, feed, monkeypatch
+):
+    feed["matches"] = history(25)
+    monkeypatch.setattr(ingest, "MAX_PAGES", 2)
+
+    ingest.ingest_account(conn, ME, "key", "me#tag")
+
+    assert len(stored_ids(conn)) == 20
+    assert db.synced_through(conn, ME) is None
+
+
+def test_synced_through_never_moves_back(conn, feed):
+    """A full sweep of a window whose newest match is older keeps the later time."""
+    feed["matches"] = history(5)
+    later = "2026-10-01T00:00:00.1Z"
+    db.set_synced_through(conn, ME, later)
+
+    ingest.ingest_account(conn, ME, "key", "me#tag", full=True)
+
+    assert db.synced_through(conn, ME) == later
+
+
+def test_moments_compare_fractions_of_any_length():
+    """As text, ".38Z" sorts after ".381Z"."""
+    assert ingest.moment("2026-09-01T12:00:00.381Z") > ingest.moment(
+        "2026-09-01T12:00:00.38Z"
+    )
+
+
+# ----------------------------------------------------------------------------
+# Fetching single matches by id
+# ----------------------------------------------------------------------------
+
+MATCH_ID = "65edead3-8ddb-4dfe-a028-08578a52ae97"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        MATCH_ID,
+        MATCH_ID.upper(),
+        f"https://tracker.gg/valorant/match/{MATCH_ID}?handle=me%23tag",
+    ],
+    ids=["bare", "upper case", "tracker link"],
+)
+def test_a_match_id_is_read_from_an_id_or_a_link(text):
+    assert ingest.match_id(text) == MATCH_ID
+
+
+@pytest.mark.parametrize(
+    "text", ["latest", f"{MATCH_ID}/{MATCH_ID.replace('6', '7')}", "../../v4/x"]
+)
+def test_anything_but_one_match_id_is_refused(text):
+    with pytest.raises(ingest.argparse.ArgumentTypeError):
+        ingest.match_id(text)
+
+
+def full_match(match_id, puuid):
+    """The fields ingest_matches and the stand-in save_match read."""
+    return {
+        "metadata": {
+            "match_id": match_id,
+            "started_at": "2026-09-01T12:00:00.38Z",
+            "map": {"name": "Ascent"},
+            "queue": {"id": "competitive", "name": "Competitive"},
+        },
+        "players": [{"puuid": puuid}],
+    }
+
+
+@pytest.fixture
+def by_id(monkeypatch):
+    """Serve matches by id through api.fetch_match; any other id is a 404."""
+    served = {}
+    requested = []
+
+    def fetch_match(match_id, api_key):
+        requested.append(match_id)
+        if match_id not in served:
+            raise api.MatchNotFound(f"Nothing was found at {match_id}")
+        return served[match_id]
+
+    monkeypatch.setattr(api, "fetch_match", fetch_match)
+    monkeypatch.setattr(ingest, "save_match", store)
+    return served, requested
+
+
+def test_matches_by_id_are_stored_and_misses_counted(conn, by_id, capsys):
+    served, _ = by_id
+    served["match-a"] = full_match("match-a", ME)
+    served["match-b"] = full_match("match-b", "puuid-stranger")
+
+    failed = ingest.ingest_matches(conn, ["match-a", "match-b", "match-x"], "key")
+
+    out, err = capsys.readouterr()
+    assert failed == 1
+    assert stored_ids(conn) == {"match-a", "match-b"}
+    assert "match-a: stored, competitive on Ascent" in out
+    assert "match-b: stored" in out and "no tracked account played it" in out
+    assert "match-x: not stored" in err
+
+
+def test_a_stored_match_is_not_fetched_again(conn, by_id):
+    _, requested = by_id
+    store(conn, full_match("match-a", ME))
+
+    failed = ingest.ingest_matches(conn, ["match-a"], "key")
+
+    assert failed == 0
+    assert requested == []
+
+
+def test_match_and_full_cannot_be_combined():
+    with pytest.raises(SystemExit):
+        ingest.parse_args(["--full", "--match", MATCH_ID])

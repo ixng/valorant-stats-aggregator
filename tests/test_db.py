@@ -7,6 +7,7 @@ another.
 
 import re
 import sqlite3
+from datetime import date, datetime
 
 import pytest
 from conftest import MATE, ME, STRANGER, add_match
@@ -602,6 +603,234 @@ def test_weapon_stats_sums_per_appearance_and_takes_the_same_filters(conn):
 # ----------------------------------------------------------------------------
 
 
+# ----------------------------------------------------------------------------
+# Date ranges
+# ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "value,bound",
+    [
+        ("2026-09-01", "2026-09-01T00:00:00"),
+        ("2026-09-01T18:30", "2026-09-01T18:30:00"),
+        ("2026-09-01T18:30:00Z", "2026-09-01T18:30:00"),
+        ("2026-09-01T19:30:00+01:00", "2026-09-01T18:30:00"),
+        (date(2026, 9, 1), "2026-09-01T00:00:00"),
+        # No offset on purpose: a naive datetime is read as UTC.
+        (datetime(2026, 9, 1, 18, 30), "2026-09-01T18:30:00"),  # noqa: DTZ001
+        (None, None),
+    ],
+)
+def test_time_bound_reads_dates_and_times_as_utc(value, bound):
+    assert db.time_bound(value) == bound
+
+
+@pytest.mark.parametrize(
+    "value,message",
+    [("September", "not a date or time"), ("2026-09-01T18:30:00.5", "fraction")],
+)
+def test_time_bound_refuses_what_it_cannot_compare(value, message):
+    with pytest.raises(ValueError, match=message):
+        db.time_bound(value)
+
+
+def matches_at(conn, *times):
+    """Store one match for ME at each time, with kills 1, 2, 4... to tell them apart."""
+    for position, started_at in enumerate(times):
+        add_match(
+            conn,
+            f"match-{position}",
+            [(ME, {"kills": 2**position})],
+            started_at=started_at,
+        )
+
+
+def test_start_is_included_and_end_is_not(conn):
+    """A whole day by date, so the last second of the day is in and midnight after is out."""
+    matches_at(
+        conn,
+        "2026-09-30T23:59:59.999Z",  # 1
+        "2026-10-01T00:00:00.1Z",  # 2
+        "2026-10-24T23:59:12.38Z",  # 4
+        "2026-10-25T00:00:00.12Z",  # 8
+    )
+
+    october = db.headline_stats(conn, start="2026-10-01", end="2026-10-25")
+
+    assert october["kills"] == 2 + 4
+    assert october["matches"] == 2
+
+
+def test_fractions_of_a_second_of_any_length_fall_in_their_second(conn):
+    """Stored times trim the fraction to 1-3 digits. All three sort after the whole second."""
+    matches_at(
+        conn,
+        "2026-10-24T00:31:20.9Z",  # 1
+        "2026-10-24T00:31:21.3Z",  # 2
+        "2026-10-24T00:31:21.38Z",  # 4
+        "2026-10-24T00:31:21.381Z",  # 8
+        "2026-10-24T00:31:22.1Z",  # 16
+    )
+
+    second = db.headline_stats(
+        conn, start="2026-10-24T00:31:21", end="2026-10-24T00:31:22"
+    )
+
+    assert second["kills"] == 2 + 4 + 8
+
+
+def test_a_range_combines_with_a_season(conn):
+    add_match(
+        conn, "match-1", [(ME, {"kills": 1})], started_at="2026-09-01T12:00:00.1Z"
+    )
+    add_match(
+        conn,
+        "match-2",
+        [(ME, {"kills": 2})],
+        started_at="2026-09-02T12:00:00.1Z",
+        season="e11a6",
+    )
+
+    both = db.headline_stats(conn, season="e11a6", start="2026-09-01")
+
+    assert both["kills"] == 2
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        lambda conn, **dates: db.split_stats(conn, "agent", **dates),
+        lambda conn, **dates: db.agent_map_stats(conn, **dates),
+        lambda conn, **dates: db.side_stats(conn, **dates),
+        lambda conn, **dates: db.weapon_stats(conn, **dates),
+        lambda conn, **dates: db.match_series(conn, **dates),
+        lambda conn, **dates: [
+            row for row in db.standings(conn, [ME], **dates) if row["level"]
+        ],
+    ],
+    ids=["split", "agent_map", "side", "weapon", "series", "standings"],
+)
+def test_every_query_honours_the_range(conn, query):
+    add_match(conn, "match-1", [(ME, {})], started_at="2026-09-01T12:00:00.1Z")
+    add_rounds(conn, "match-1", [("Blue", "Blue", 2)])
+    add_weapon_kills(conn, "match-1", {"Vandal": ("Weapon", 2)})
+
+    assert query(conn, start="2026-09-01", end="2026-09-02")
+    assert query(conn, start="2026-09-02") == []
+    assert query(conn, end="2026-09-01") == []
+
+
+def test_standings_with_an_end_are_as_of_then(conn):
+    add_match(
+        conn, "match-1", [(ME, {"tier_id": 16})], started_at="2026-09-01T12:00:00.1Z"
+    )
+    add_match(
+        conn, "match-2", [(ME, {"tier_id": 21})], started_at="2026-10-01T12:00:00.1Z"
+    )
+
+    (then,) = db.standings(conn, [ME], end="2026-10-01")
+
+    assert then["current_tier"] == "Platinum 2"
+    assert then["peak_tier"] == "Platinum 2"
+
+
+# ----------------------------------------------------------------------------
+# Trends
+# ----------------------------------------------------------------------------
+
+
+def test_month_split_is_by_utc_month_oldest_first(conn):
+    add_match(
+        conn, "match-oct", [(ME, {"kills": 1})], started_at="2026-10-01T00:00:00.1Z"
+    )
+    add_match(
+        conn, "match-sep", [(ME, {"kills": 2})], started_at="2026-09-30T23:59:59.9Z"
+    )
+    add_match(
+        conn, "match-sep2", [(ME, {"kills": 4})], started_at="2026-09-02T12:00:00.1Z"
+    )
+
+    rows = [(row["split_value"], row["kills"]) for row in db.split_stats(conn, "month")]
+
+    assert rows == [("2026-09", 6), ("2026-10", 1)]
+
+
+def test_act_split_goes_by_when_acts_were_played_not_by_name(conn):
+    """ "e9a1" sorts after "e11a5" as text, but was played first."""
+    add_match(conn, "match-1", [(ME, {})], season="e11a5", started_at="2026-09-01")
+    add_match(conn, "match-2", [(ME, {})], season="e11a5", started_at="2026-09-02")
+    add_match(conn, "match-3", [(ME, {})], season="e9a1", started_at="2024-07-01")
+
+    rows = [(row["split_value"], row["matches"]) for row in db.split_stats(conn, "act")]
+
+    assert rows == [("e9a1", 1), ("e11a5", 2)]
+
+
+# ----------------------------------------------------------------------------
+# Agents by map, and match by match
+# ----------------------------------------------------------------------------
+
+
+def test_agent_map_rows_add_up_to_the_agent_row(conn):
+    db.insert_map(conn, {"map_id": "map-bind", "name": "Bind", "is_standard_map": 1})
+    add_match(conn, "match-1", [(ME, {"kills": 1}), (MATE, {"kills": 2})])
+    add_match(conn, "match-2", [(ME, {"kills": 4})])
+    conn.execute("UPDATE matches SET map_id = 'map-bind' WHERE match_id = 'match-2'")
+
+    pairs = db.agent_map_stats(conn)
+    (jett,) = db.split_stats(conn, "agent")
+
+    assert [
+        (row["agent"], row["map"], row["matches"], row["kills"]) for row in pairs
+    ] == [
+        ("Jett", "Ascent", 1, 3),
+        ("Jett", "Bind", 1, 4),
+    ]
+    assert sum(row["matches"] for row in pairs) == jett["matches"]
+    assert sum(row["kills"] for row in pairs) == jett["kills"]
+
+
+def test_match_series_is_newest_first_one_row_per_appearance(conn):
+    add_match(
+        conn, "match-old", [(ME, {"kills": 1})], started_at="2026-09-01T12:00:00.1Z"
+    )
+    add_match(
+        conn,
+        "match-new",
+        [(ME, {"kills": 2}), (MATE, {"kills": 4})],
+        started_at="2026-09-02T12:00:00.1Z",
+        won=0,
+        rounds_won=9,
+        rounds_lost=13,
+    )
+
+    rows = db.match_series(conn)
+
+    assert [(row["match_id"], row["name"], row["kills"]) for row in rows] == [
+        ("match-new", "mate", 4),
+        ("match-new", "me", 2),
+        ("match-old", "me", 1),
+    ]
+    newest = rows[0]
+    assert (newest["matches"], newest["wins"], newest["rounds"]) == (1, 0, 22)
+    assert (newest["team_rounds_won"], newest["team_rounds_lost"]) == (9, 13)
+    assert (newest["agent"], newest["map"]) == ("Jett", "Ascent")
+
+
+def test_match_series_limit_keeps_the_newest(conn):
+    matches_at(
+        conn,
+        "2026-09-01T00:00:00.1Z",
+        "2026-09-02T00:00:00.1Z",
+        "2026-09-03T00:00:00.1Z",
+    )
+
+    assert [row["kills"] for row in db.match_series(conn, limit=2)] == [4, 2]
+    assert len(db.match_series(conn, limit=None)) == 3
+    with pytest.raises(ValueError, match="at least 1"):
+        db.match_series(conn, limit=0)
+
+
 def test_empty_database_returns_zero_matches(conn):
     """What report.format_row's guard is defending against."""
     stats_row = db.headline_stats(conn)
@@ -616,7 +845,8 @@ def test_split_stats_rejects_an_unknown_split(conn):
     with pytest.raises(
         ValueError,
         match=re.escape(
-            "unknown split 'agents', expected one of ['agent', 'map', 'role']"
+            "unknown split 'agents', expected one of "
+            "['act', 'agent', 'map', 'month', 'role']"
         ),
     ):
         db.split_stats(conn, "agents")

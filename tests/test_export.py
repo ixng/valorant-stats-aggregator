@@ -107,3 +107,12 @@ def test_the_export_loads_into_the_published_schema(conn, tmp_path, monkeypatch)
     ).fetchone()[0]
     assert count == 3
     assert d1.execute("SELECT COUNT(*) FROM standings").fetchone()[0] == 5
+
+
+def test_only_the_splits_the_worker_serves_are_published(conn):
+    """month and act exist in db.SPLITS, but have no route on the Worker yet."""
+    two_acts(conn)
+
+    kinds = {row[2] for row in export_d1.collect_totals(conn)}
+
+    assert kinds == {"overall", "agent", "map", "role"}

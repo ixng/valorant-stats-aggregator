@@ -74,3 +74,28 @@ def derive_weapon(totals, all_kills):
         "kpr": _ratio(totals["round_kills"], rounds),
         "adr": _ratio(totals["damage"], rounds),
     }
+
+
+# An agent's best map needs this many matches on it, so a 2-0 map cannot
+# outrank one played forty times.
+BEST_MAP_MIN_MATCHES = 5
+
+
+def best_map(rows, min_matches=BEST_MAP_MIN_MATCHES):
+    """Return the name of the best map among one agent's rows, or None.
+
+    rows are that agent's rows from db.agent_map_stats. Best is the highest
+    win rate among maps with at least min_matches matches; a tie goes to the
+    map played more, then the higher K/D. None when no map has enough matches.
+    """
+    eligible = [row for row in rows if row["matches"] >= min_matches]
+    if not eligible:
+        return None
+
+    def strength(row):
+        derived = derive(row)
+        # No deaths leaves K/D undefined; it ranks above any real one.
+        kd = derived["kd"] if derived["kd"] is not None else float("inf")
+        return (derived["win_rate"], row["matches"], kd)
+
+    return max(eligible, key=strength)["map"]

@@ -152,13 +152,20 @@ Resolves every account in the config and caches the result. Exits 0 when every a
 python ingest.py
 ```
 
-Stops at the first page whose matches are all already stored, which makes a routine run take about five seconds rather than ten minutes. PS first ingestion may take 4-10 minutes depending on how many accounts you're trying to ingest.
+Stops at the first page whose matches are all already stored and that reaches back to where the account's last finished run got to (`accounts.synced_through`), which makes a routine run take about five seconds rather than ten minutes. The first run for an account, or after the column was added, sweeps its whole window once. PS first ingestion may take 4-10 minutes depending on how many accounts you're trying to ingest.
 
 ```bash
 python ingest.py --full
 ```
 
 Sweeps each account's entire window instead, which is how the stop rule gets checked for gaps.
+
+```bash
+python ingest.py --match 65edead3-8ddb-4dfe-a028-08578a52ae97
+python ingest.py --match "https://tracker.gg/valorant/match/65edead3-8ddb-4dfe-a028-08578a52ae97"
+```
+
+Fetches only the matches named, by id or by a link containing one, and stores them like any other, archive included. The API's list for an account can leave out games it still serves by id: a full sweep of one account returned all 249 matches its list held, while Tracker.gg showed 11 more in one act. Repeat `--match` for several; each id is reported as stored, already stored, or not served.
 
 ### Print the stats
 
@@ -170,6 +177,9 @@ python report.py
 python report.py --split agent
 python report.py --split role
 python report.py --split map
+python report.py --split month
+python report.py --split act
+python report.py --split agent-map
 python report.py --split side
 python report.py --split weapon
 python report.py --account "donner kebab#bossm"
@@ -177,9 +187,11 @@ python report.py --account "donner kebab#bossm" --account "the alchemist#fmab"
 python report.py --queue competitive
 python report.py --season e11a5
 python report.py --season latest
+python report.py --start 2026-09-01 --end 2026-10-01
+python report.py --recent 20
 ```
 
-Reads the local database only and makes no API calls. Without `--season` every act is combined. Repeating `--account` combines exactly those accounts, still counting a match they played together once; without it, every account is combined. The headline view also prints each account's current rank, peak rank and level, for the act chosen.
+Reads the local database only and makes no API calls. Without `--season` every act is combined. `--start` and `--end` narrow any view to a UTC date or time range, start included and end not, so `--end 2026-10-01` keeps all of 30 September; they combine with `--season`. `--split month` and `--split act` run oldest first, as trends. `--split agent-map` lists each agent's maps under it and stars its best: the highest win rate among maps with at least 5 matches. `--recent N` lists the latest N matches one by one, newest first, then a line of headshot % across them. Repeating `--account` combines exactly those accounts, still counting a match they played together once; without it, every account is combined. The headline view also prints each account's current rank, peak rank and level, for the act chosen.
 
 ### Rebuild from the archive
 
@@ -208,7 +220,7 @@ curl -s https://valstats-api.ixng.workers.dev/stats/combined | grep -E 'season|m
 
 ## Tests and CI
 
-107 tests, run by GitHub Actions on every push and every pull request along with
+161 tests, run by GitHub Actions on every push and every pull request along with
 `ruff` and `black --check`.
 
 ```bash
@@ -218,12 +230,12 @@ pytest -v
 | File | Tests | What it covers |
 |---|---|---|
 | `tests/test_config.py` | 16 | Every way a config file can be malformed, a misspelt role, and that the real weapons and agents files load |
-| `tests/test_db.py` | 41 | The per-match counting rule, choosing any subset of accounts, enemy-only damage, attack and defence, kills with a weapon against rounds carrying it, roles and which agents lack one, the queue and act filters, rank and peak rank, idempotency, the split allowlist, the foreign key pragma |
-| `tests/test_ingest.py` | 19 | First bloods, and the round analysis: KAST and the trade window, enemy-only kills and damage, aces, flawless rounds, surrendered rounds, which side attacked, and how a weapon is named |
-| `tests/test_stats.py` | 12 | The formulas, per match, per side and per weapon, against figures worked out by hand, that no rounding happens, and the zero-denominator cases |
-| `tests/test_rebuild.py` | 6 | That the archive reproduces the database, fills a new column, gives agents their roles, and that a changed value is caught |
-| `tests/test_export.py` | 6 | What gets published per act, that ranks are never combined, and that the export loads into the Worker's schema |
-| `tests/test_report.py` | 7 | Rounding at display, including that a delta rounding to zero prints without a minus sign, and choosing accounts with `--account` |
+| `tests/test_db.py` | 65 | The per-match counting rule, choosing any subset of accounts, enemy-only damage, attack and defence, kills with a weapon against rounds carrying it, roles and which agents lack one, the queue and act filters, date ranges at their edges and every query honouring them, the month and act trends, agents by map, the match-by-match series, rank and peak rank, idempotency, the split allowlist, the foreign key pragma |
+| `tests/test_ingest.py` | 35 | First bloods, and the round analysis: KAST and the trade window, enemy-only kills and damage, aces, flawless rounds, surrendered rounds, which side attacked, and how a weapon is named; where paging stops, including past a page of games shared with another account, that a run that gives up or hits the page cap records nothing, and fetching single matches by id or Tracker.gg link |
+| `tests/test_stats.py` | 16 | The formulas, per match, per side and per weapon, against figures worked out by hand, that no rounding happens, the zero-denominator cases, and how an agent's best map is chosen |
+| `tests/test_rebuild.py` | 8 | That the archive reproduces the database, fills a new column, gives agents their roles, carries each account's sync point, and that a changed value is caught |
+| `tests/test_export.py` | 7 | What gets published per act, that only the splits the Worker serves are published, that ranks are never combined, and that the export loads into the Worker's schema |
+| `tests/test_report.py` | 14 | Rounding at display, including that a delta rounding to zero prints without a minus sign, choosing accounts with `--account`, date ranges and bad ones, the starred best map, and the recent matches with their sparkline |
 
 The tests need no database and no API key. The config tests read fixtures committed to the repository, and the database tests build their own in-memory data base from the real schema, so that no cross-test contamination can happen.
 
@@ -318,6 +330,10 @@ The key decisions I had to make during this project listed as bullet points:
 
 **Roles come from a config file, applied after matches are stored -** No match response says which role an agent is, so `agents.toml` holds them, taken from valorant-api.com's agent list. Unlike maps, roles are only given to agents a stored match contains, so an agent nobody has played has no row, and a rebuild still reproduces the old file exactly. An agent without a role is counted as Unknown in `--split role` rather than dropped, so the roles always add up to the headline; a check across every account and act confirms they do.
 
+**Ingestion stops by each account's own history, not by what is stored -** The first version stopped at the first page of 10 matches that were all stored. Accounts that queue together store each other's games, though, so a page of games shared with an account ingested earlier looked caught up while solo games behind it were never fetched: 11 of one account's games in an act went missing, found by comparing with Tracker.gg map by map. Now each account keeps `synced_through`, the start time of the newest match its own history returned on its last finished run, and a page only ends the run once it is all stored and reaches back to that time. A run that gives up or hits the page cap leaves it unchanged, so the next one looks again. A rebuild carries it over.
+
+**Date ranges compare stored text, so the bounds are written to match it -** `started_at` is kept as the API sends it, UTC with a fraction of a second trimmed to 1 to 3 digits (`...:21.38Z`, `...:04.821Z`). Every bound is turned into UTC with whole seconds and no suffix (`2026-10-01T00:00:00`), and in that form a text comparison puts every stored time in the right second, whatever its fraction's length. A bound with a fraction of its own could not be compared that way, so it is refused. Month-by-month ranges add back up to the headline in every account and act.
+
 **No extra indexes yet, chosen by measurement -** I ran `EXPLAIN QUERY PLAN` and timed every query the code runs on the real 647 matches. An index on `performances(puuid)` made the every-act views about 1 ms faster, but SQLite then started the per-act queries from it, reading an account's rows across every act and discarding most of them, which nearly doubled the export (59 ms to 107 ms). Indexes on `matches(season)`, `matches(queue_id, season)` and `matches(started_at)` were unused or made no difference. So none were added. `performances(puuid)` should pay off once many users' matches make one account a small slice of the table, so it gets measured again then.
 
 **Planner statistics are refreshed after every write -** `ANALYZE` stores row counts so SQLite picks a sensible order to join the tables in. It is the biggest single speed-up in the project: run at the end of `ingest.py` and `rebuild.py`, it took the export from 326 ms to 59 ms on the same data. Ranking only the tracked accounts in `standings`, instead of all ten players and then discarding nine, took it from about 390 ms to 326 ms, and together with a freshly rebuilt file the export is now 34 ms.
@@ -353,6 +369,8 @@ The API serves a window of recent matches rather than career history. Measured a
 An earlier version of this section claimed the first ingestion run captured the only backfill that would ever exist. That was wrong. It came from a shell loop that read rate-limit error bodies as empty pages, because `jq '.data | length'` prints `0` for `null`, so an error and the end of the history looked identical.
 
 Matches do leave the window eventually, so each raw response is still archived at ingestion and `load_archive` can replay saved pages with no network calls. A run that fails unnoticed for two weeks is now recoverable, because those matches are still inside the window. Reliability of the data ingested matters since a silent partial failure produces aggregates that are wrong without looking wrong.
+
+**The window is not complete, even inside its dates.** For the alchemist#fmab in act e11a5, Tracker.gg shows 85 competitive matches and this database 75. Map by map, 11 games are missing (3 wins, 8 losses), and one Summit draw is counted by both. A full sweep returned exactly the 249 matches the API lists for that account, all already stored, and none were unavailable, so the API's list simply leaves those games out. Asked by id, through both the v4 and v2 single-match endpoints, the API answers "match not found" for them too. So they cannot be fetched from this API at all, and that account's e11a5 figures are short by those games. `ingest.py --match` stays for any game the list skips but the API still holds. Riot's own API, in Phase 3, should not have this gap.
 
 ---
 

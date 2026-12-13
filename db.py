@@ -1,4 +1,5 @@
 import sqlite3
+from datetime import date, datetime, timezone
 
 # ----------------------------------------------------------------------------
 # Connection
@@ -50,12 +51,19 @@ def create_tables(conn):
 
 
 def create_accounts_table(conn):
-    """Creates an account table only if it doesn't exist already"""
+    """Creates an account table only if it doesn't exist already
+
+    synced_through is the start time of the newest match this account's own
+    match history returned, on the last ingest run that finished for it, as
+    the API sends it. ingest.ingest_account stops paging once it is back past
+    it. NULL until a run finishes, which makes the next run sweep everything.
+    """
     conn.execute(
         "CREATE TABLE IF NOT EXISTS accounts "
         "(puuid TEXT NOT NULL PRIMARY KEY, "
         "name TEXT NOT NULL, "
-        "tag TEXT NOT NULL)"
+        "tag TEXT NOT NULL, "
+        "synced_through TEXT)"
     )
     conn.commit()
 
@@ -291,6 +299,23 @@ def save_account(conn, puuid, name, tag):
         "VALUES (:puuid, :name, :tag) "
         "ON CONFLICT (puuid) DO UPDATE SET name = :name, tag = :tag",
         {"puuid": puuid, "name": name, "tag": tag},
+    )
+    conn.commit()
+
+
+def synced_through(conn, puuid):
+    """Return the account's synced_through time, or None if no run has finished for it."""
+    row = conn.execute(
+        "SELECT synced_through FROM accounts WHERE puuid = :puuid", {"puuid": puuid}
+    ).fetchone()
+    return row["synced_through"] if row else None
+
+
+def set_synced_through(conn, puuid, started_at):
+    """Record how far back this account's own history is known to be stored."""
+    conn.execute(
+        "UPDATE accounts SET synced_through = :started_at WHERE puuid = :puuid",
+        {"puuid": puuid, "started_at": started_at},
     )
     conn.commit()
 
@@ -548,6 +573,57 @@ def account_filter(puuids, column="p.puuid"):
     return f"AND {column} IN ({placeholders}) ", params
 
 
+def time_bound(value):
+    """Return a start or end bound in the form match times compare against, or None.
+
+    value is None, a date, a datetime, or ISO text of either ("2026-09-01",
+    "2026-09-01T18:00", "2026-09-01T18:00:00+01:00"). A date means midnight
+    UTC, and a datetime with no offset is read as UTC.
+
+    started_at is stored as the API sends it: UTC text whose fraction of a
+    second varies in length ("...:21.38Z", "...:04.821Z") but is always there.
+    Comparing it as text with a bound in the same layout and whole seconds,
+    with no suffix, orders it correctly: "2026-09-01T18:00:00.3Z" sorts after
+    "2026-09-01T18:00:00", and so does every match in that second. A bound with
+    a fraction of its own would not, so one is refused rather than misread.
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            raise ValueError(
+                f"{value!r} is not a date or time, expected e.g. 2026-09-01 "
+                "or 2026-09-01T18:00"
+            ) from None
+    elif isinstance(value, date) and not isinstance(value, datetime):
+        value = datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
+
+    if value.tzinfo is not None:
+        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+    if value.microsecond:
+        raise ValueError(
+            f"{value.isoformat()} has a fraction of a second; bounds are whole seconds"
+        )
+    return value.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+# Which matches count, shared by every query below: an act, and a time range
+# that includes start and excludes end, so consecutive ranges never share a
+# match. Any of the three can be None, which leaves it out.
+SCOPE = (
+    "AND (:season IS NULL OR m.season = :season) "
+    "AND (:start IS NULL OR m.started_at >= :start) "
+    "AND (:end IS NULL OR m.started_at < :end) "
+)
+
+
+def scope(season=None, start=None, end=None):
+    """Return the parameters SCOPE binds, with the bounds read by time_bound."""
+    return {"season": season, "start": time_bound(start), "end": time_bound(end)}
+
+
 # damage and damage_received are enemy-only, summed from the round damage
 # events. The API's match-level damage.dealt also counts teammates and often
 # the player's own damage; enemy-only is what Tracker.gg shows, and matches it
@@ -584,21 +660,25 @@ FROM_AND_WHERE = (
     "{join}"
     "WHERE m.queue_id = :queue_id "
     "{accounts}"
-    "AND (:season IS NULL OR m.season = :season) "
+    f"{SCOPE}"
 )
 
 
-def headline_stats(conn, puuids=None, queue_id="competitive", season=None):
+def headline_stats(
+    conn, puuids=None, queue_id="competitive", season=None, start=None, end=None
+):
     """Return the raw totals for these matches.
 
     puuids picks the accounts combined, as account_filter reads it: None for
-    every tracked account. season None means every act.
+    every tracked account. season None means every act. start and end limit
+    the matches to a time range, as time_bound reads them: start included,
+    end not.
     """
 
     accounts, params = account_filter(puuids)
     cursor = conn.execute(
         f"SELECT {TOTALS} {FROM_AND_WHERE.format(join='', accounts=accounts)}",
-        {"queue_id": queue_id, "season": season, **params},
+        {"queue_id": queue_id, **scope(season, start, end), **params},
     )
     return cursor.fetchone()
 
@@ -621,13 +701,36 @@ SPLITS = {
         "group": "COALESCE(agents.role, 'Unknown')",
         "label": "COALESCE(agents.role, 'Unknown')",
     },
+    # The two trends run oldest first rather than most played first. Months
+    # are UTC calendar months, read straight off the stored time.
+    "month": {
+        "join": "",
+        "group": "substr(m.started_at, 1, 7)",
+        "label": "substr(m.started_at, 1, 7)",
+        "order": "split_value",
+    },
+    # Act codes do not sort as text ("e9" > "e11"), so acts go by when they
+    # were first played, as in seasons.
+    "act": {
+        "join": "",
+        "group": "m.season",
+        "label": "m.season",
+        "order": "MIN(m.started_at)",
+    },
 }
 
+# Most played first, for any split that does not set its own order.
+SPLIT_ORDER = "matches DESC"
 
-def split_stats(conn, split, puuids=None, queue_id="competitive", season=None):
-    """Return one row of totals per agent or per map.
 
-    split is a key of SPLITS. The same two grains and filters as headline_stats apply.
+def split_stats(
+    conn, split, puuids=None, queue_id="competitive", season=None, start=None, end=None
+):
+    """Return one row of totals per value of the split: per agent, map, month...
+
+    split is a key of SPLITS. The same two grains and filters as headline_stats
+    apply. Rows come most played first, except the trends, which come oldest
+    first. Ties go by name.
     """
 
     if split not in SPLITS:
@@ -640,8 +743,8 @@ def split_stats(conn, split, puuids=None, queue_id="competitive", season=None):
         f"SELECT {parts['label']} AS split_value, {TOTALS} "
         f"{FROM_AND_WHERE.format(join=parts['join'], accounts=accounts)}"
         f"GROUP BY {parts['group']} "
-        "ORDER BY matches DESC ",
-        {"queue_id": queue_id, "season": season, **params},
+        f"ORDER BY {parts.get('order', SPLIT_ORDER)}, split_value ",
+        {"queue_id": queue_id, **scope(season, start, end), **params},
     )
 
     return cursor.fetchall()
@@ -664,7 +767,7 @@ def seasons(conn, queue_id="competitive"):
     return cursor.fetchall()
 
 
-def standings(conn, puuids=None, season=None):
+def standings(conn, puuids=None, season=None, start=None, end=None):
     """Return each tracked account's current rank, peak rank and level.
 
     One row per account, never a combined row: a rank is neither a sum nor an
@@ -674,8 +777,9 @@ def standings(conn, puuids=None, season=None):
     tier 0. The API records the tier a player held going into a match, so the
     current rank is the one held at the start of the latest stored match. With
     a season, both ranks and the level are as of that act; without one, peak is
-    the highest in all stored history. puuids selects accounts as in
-    headline_stats.
+    the highest in all stored history. start and end narrow it the same way:
+    with an end, the ranks are as they stood then. puuids selects accounts as
+    in headline_stats.
 
     Level is read from any queue, skipping the 0 the API sends for some
     matches. Columns are None for an account with nothing in range.
@@ -701,7 +805,7 @@ def standings(conn, puuids=None, season=None):
         f"  {tracked}"
         "  WHERE m.queue_id = 'competitive' "
         f"  {players}"
-        "  AND (:season IS NULL OR m.season = :season)"
+        f"  {SCOPE}"
         "), levelled AS ("
         "  SELECT p.puuid, p.account_level, "
         "  ROW_NUMBER() OVER (PARTITION BY p.puuid "
@@ -710,7 +814,7 @@ def standings(conn, puuids=None, season=None):
         f"  {tracked}"
         "  WHERE p.account_level > 0 "
         f"  {players}"
-        "  AND (:season IS NULL OR m.season = :season)"
+        f"  {SCOPE}"
         ") "
         "SELECT a.name, a.tag, a.puuid, "
         "current.tier_id AS current_tier_id, current_tier.name AS current_tier, "
@@ -724,12 +828,14 @@ def standings(conn, puuids=None, season=None):
         "LEFT JOIN levelled ON levelled.puuid = a.puuid AND levelled.recency = 1 "
         f"WHERE 1 = 1 {accounts}"
         "ORDER BY a.name",
-        {"season": season, **params},
+        {**scope(season, start, end), **params},
     )
     return cursor.fetchall()
 
 
-def side_stats(conn, puuids=None, queue_id="competitive", season=None):
+def side_stats(
+    conn, puuids=None, queue_id="competitive", season=None, start=None, end=None
+):
     """Return one row of round totals for attack and one for defence.
 
     Rounds, not matches, are the unit: a match is played on both sides. A
@@ -760,15 +866,17 @@ def side_stats(conn, puuids=None, queue_id="competitive", season=None):
         "JOIN rounds r ON (r.match_id, r.round_number) = (rp.match_id, rp.round_number) "
         "WHERE m.queue_id = :queue_id "
         f"{accounts}"
-        "AND (:season IS NULL OR m.season = :season) "
+        f"{SCOPE}"
         "AND r.attacking_team IS NOT NULL "
         "GROUP BY side ORDER BY side",
-        {"queue_id": queue_id, "season": season, **params},
+        {"queue_id": queue_id, **scope(season, start, end), **params},
     )
     return cursor.fetchall()
 
 
-def weapon_stats(conn, puuids=None, queue_id="competitive", season=None):
+def weapon_stats(
+    conn, puuids=None, queue_id="competitive", season=None, start=None, end=None
+):
     """Return one row per weapon: kills made with it, and rounds it was carried in.
 
     The two answer different questions, so they are kept apart. kills are the
@@ -784,11 +892,7 @@ def weapon_stats(conn, puuids=None, queue_id="competitive", season=None):
     only ever carried, since the economy only records guns.
     """
     accounts, params = account_filter(puuids)
-    where = (
-        "WHERE m.queue_id = :queue_id "
-        f"{accounts}"
-        "AND (:season IS NULL OR m.season = :season) "
-    )
+    where = "WHERE m.queue_id = :queue_id " f"{accounts}" f"{SCOPE}"
     cursor = conn.execute(
         "WITH killed AS ("
         "  SELECT wk.weapon, MIN(wk.weapon_type) AS weapon_type, "
@@ -824,6 +928,76 @@ def weapon_stats(conn, puuids=None, queue_id="competitive", season=None):
         "LEFT JOIN killed k ON k.weapon = w.weapon "
         "LEFT JOIN carried c ON c.weapon = w.weapon "
         "ORDER BY kills DESC, rounds DESC, w.weapon",
-        {"queue_id": queue_id, "season": season, **params},
+        {"queue_id": queue_id, **scope(season, start, end), **params},
+    )
+    return cursor.fetchall()
+
+
+def agent_map_stats(
+    conn, puuids=None, queue_id="competitive", season=None, start=None, end=None
+):
+    """Return one row of totals per agent and map played on it.
+
+    The same totals, grains and filters as split_stats. Each match is on one
+    map, so an agent's rows add up to its row in the agent split. Ordered by
+    agent, then most played first; picking an agent's best map is left to
+    stats.best_map.
+    """
+    accounts, params = account_filter(puuids)
+    join = (
+        "JOIN agents ON agents.agent_id = p.agent_id "
+        "JOIN maps ON maps.map_id = m.map_id "
+    )
+    cursor = conn.execute(
+        f"SELECT agents.name AS agent, maps.name AS map, {TOTALS} "
+        f"{FROM_AND_WHERE.format(join=join, accounts=accounts)}"
+        "GROUP BY agents.name, maps.name "
+        "ORDER BY agents.name, matches DESC, maps.name",
+        {"queue_id": queue_id, **scope(season, start, end), **params},
+    )
+    return cursor.fetchall()
+
+
+def match_series(
+    conn,
+    puuids=None,
+    queue_id="competitive",
+    season=None,
+    start=None,
+    end=None,
+    limit=20,
+):
+    """Return one row per appearance, newest first: who played what, and the totals.
+
+    The totals are TOTALS for one appearance, so matches is 1, wins is 0 or 1,
+    and stats.derive reads a row as it reads the headline. A match two chosen
+    accounts played together gives one row for each. limit caps the rows;
+    None returns them all. Takes the same filters as headline_stats.
+    """
+    if limit is not None and limit < 1:
+        raise ValueError(f"limit must be at least 1, got {limit}")
+
+    accounts, params = account_filter(puuids)
+    join = (
+        "JOIN agents ON agents.agent_id = p.agent_id "
+        "JOIN maps ON maps.map_id = m.map_id "
+    )
+    # Every column here is fixed by the appearance, (match_id, puuid). They are
+    # all grouped on, not only the key, because PostgreSQL refuses a bare
+    # column that SQLite would accept.
+    grouped = (
+        "m.match_id, m.started_at, a.name, a.tag, p.puuid, agents.name, maps.name, "
+        "t.rounds_won, t.rounds_lost"
+    )
+    cursor = conn.execute(
+        "SELECT m.match_id, m.started_at, a.name, a.tag, p.puuid, "
+        "agents.name AS agent, maps.name AS map, "
+        "t.rounds_won AS team_rounds_won, t.rounds_lost AS team_rounds_lost, "
+        f"{TOTALS} "
+        f"{FROM_AND_WHERE.format(join=join, accounts=accounts)}"
+        f"GROUP BY {grouped} "
+        "ORDER BY m.started_at DESC, m.match_id DESC, a.name, a.tag "
+        f"{'' if limit is None else 'LIMIT :limit'}",
+        {"queue_id": queue_id, **scope(season, start, end), **params, "limit": limit},
     )
     return cursor.fetchall()
