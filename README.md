@@ -207,11 +207,17 @@ It then compares every column the old file already had against the rebuilt one, 
 ### Publish the aggregates
 
 ```bash
-python export_d1.py
-cd worker && npx wrangler d1 execute valstats --remote --file stats.sql
+python ingest.py --publish
 ```
 
-The export runs from the repo root, the load from `worker/`. Each export replaces the published tables whole rather than updating them, so nothing from an earlier export survives. Check it landed:
+Every ingest run ends by writing the export to `worker/stats.sql`, which is local and takes under a second. `--publish` also loads it into D1 with wrangler, but not after a run in which any account failed, since quietly short figures on the public API are worse than slightly stale ones. By hand, the same two steps are:
+
+```bash
+python export_d1.py
+cd worker && npx wrangler d1 execute valstats --remote --file stats.sql -y
+```
+
+The export runs from the repo root, the load from `worker/`. Each export begins with `worker/schema.sql`, which drops and makes every published table again, so nothing from an earlier export survives and a schema change reaches D1 with no separate migration. Check it landed:
 
 ```bash
 curl -s https://valstats-api.ixng.workers.dev/stats/combined | grep -E 'season|matches'
@@ -220,7 +226,7 @@ curl -s https://valstats-api.ixng.workers.dev/stats/combined | grep -E 'season|m
 
 ## Tests and CI
 
-161 tests, run by GitHub Actions on every push and every pull request along with
+168 tests, run by GitHub Actions on every push and every pull request along with
 `ruff` and `black --check`.
 
 ```bash
@@ -231,10 +237,10 @@ pytest -v
 |---|---|---|
 | `tests/test_config.py` | 16 | Every way a config file can be malformed, a misspelt role, and that the real weapons and agents files load |
 | `tests/test_db.py` | 65 | The per-match counting rule, choosing any subset of accounts, enemy-only damage, attack and defence, kills with a weapon against rounds carrying it, roles and which agents lack one, the queue and act filters, date ranges at their edges and every query honouring them, the month and act trends, agents by map, the match-by-match series, rank and peak rank, idempotency, the split allowlist, the foreign key pragma |
-| `tests/test_ingest.py` | 35 | First bloods, and the round analysis: KAST and the trade window, enemy-only kills and damage, aces, flawless rounds, surrendered rounds, which side attacked, and how a weapon is named; where paging stops, including past a page of games shared with another account, that a run that gives up or hits the page cap records nothing, and fetching single matches by id or Tracker.gg link |
+| `tests/test_ingest.py` | 38 | First bloods, and the round analysis: KAST and the trade window, enemy-only kills and damage, aces, flawless rounds, surrendered rounds, which side attacked, and how a weapon is named; where paging stops, including past a page of games shared with another account, that a run that gives up or hits the page cap records nothing, fetching single matches by id or Tracker.gg link, and that every run exports while only `--publish` loads it, and never after a failed account |
 | `tests/test_stats.py` | 16 | The formulas, per match, per side and per weapon, against figures worked out by hand, that no rounding happens, the zero-denominator cases, and how an agent's best map is chosen |
 | `tests/test_rebuild.py` | 8 | That the archive reproduces the database, fills a new column, gives agents their roles, carries each account's sync point, and that a changed value is caught |
-| `tests/test_export.py` | 7 | What gets published per act, that only the splits the Worker serves are published, that ranks are never combined, and that the export loads into the Worker's schema |
+| `tests/test_export.py` | 11 | What gets published per act, that only the splits the Worker serves are published and in the order the local queries give, agent-map rows, KAST, aces and flawless rounds, attack and defence, weapons, that ranks are never combined, and that the export loads into the Worker's schema |
 | `tests/test_report.py` | 14 | Rounding at display, including that a delta rounding to zero prints without a minus sign, choosing accounts with `--account`, date ranges and bad ones, the starred best map, and the recent matches with their sparkline |
 
 The tests need no database and no API key. The config tests read fixtures committed to the repository, and the database tests build their own in-memory data base from the real schema, so that no cross-test contamination can happen.
@@ -252,7 +258,17 @@ The aggregates are published as a read-only JSON API on Cloudflare Workers, back
 | `/` | the acts and accounts held, with ready-made URLs for each view |
 | `/stats/{account}` | that account's overall totals and rates, and its rank, peak rank and level |
 | `/stats/{account}/agent` | one entry per agent |
+| `/stats/{account}/role` | one entry per role |
 | `/stats/{account}/map` | one entry per map |
+| `/stats/{account}/month` | one entry per UTC calendar month, oldest first |
+| `/stats/{account}/act` | one entry per act, oldest first |
+| `/stats/{account}/agent-map` | each agent with its maps, and its best map: the highest win rate among maps played at least 5 times |
+| `/stats/{account}/side` | attack and defence, per round |
+| `/stats/{account}/weapon` | kills with each weapon, and how the rounds carrying it went |
+
+Every match view includes KAST%, aces and flawless rounds alongside K/D, ACS, ADR, damage delta and headshot %.
+
+**Not published, on purpose:** the match-by-match list (`report.py --recent`) and arbitrary date ranges (`--start`, `--end`). Both need one row per match, and only sums leave the machine. Acts and months are the finest grain the API serves.
 
 `{account}` is `combined` or a percent-encoded Riot ID, so `donner%20kebab%23bossm`.
 
@@ -282,9 +298,8 @@ npx wrangler d1 create <db-name>
 `d1 create` prints a `database_id`. In `worker/wrangler.jsonc`, replace `database_id` with yours, set `database_name` to `<db-name>`, and change `name` since it becomes your hostname.
 
 ```bash
-npx wrangler d1 execute <db-name> --remote --file schema.sql
 cd .. && python export_d1.py
-cd worker && npx wrangler d1 execute <db-name> --remote --file stats.sql
+cd worker && npx wrangler d1 execute <db-name> --remote --file stats.sql -y
 npx wrangler deploy
 ```
 
@@ -292,7 +307,7 @@ npx wrangler deploy
 
 There are no secrets to set in Cloudflare. The Worker holds no API key and calls nothing but its own database.
 
-To publish new numbers later, repeat the export and the `stats.sql` load. `deploy` is only for Worker code changes.
+`stats.sql` carries the schema, so there is no separate schema step. To publish new numbers later, run `python ingest.py --publish`, after changing `--publish`'s database name in `ingest.py` to yours. `deploy` is only for Worker code changes.
 
 --
 

@@ -3,6 +3,7 @@
 import sqlite3
 
 from conftest import MATE, ME, add_match
+from test_db import add_rounds, add_weapon_kills
 
 import config
 import export_d1
@@ -10,7 +11,11 @@ import export_d1
 
 def by_key(rows, columns):
     """Index rows by their key columns, so a test can name the one it means."""
-    keys = 4 if columns is export_d1.TOTALS_COLUMNS else 2
+    keys = {
+        export_d1.TOTALS_COLUMNS: export_d1.KEY_COLUMNS,
+        export_d1.SIDES_COLUMNS: 3,
+        export_d1.WEAPONS_COLUMNS: 3,
+    }.get(columns, 2)
     return {row[:keys]: dict(zip(columns, row, strict=True)) for row in rows}
 
 
@@ -35,11 +40,11 @@ def test_every_act_is_published_alongside_each_act(conn):
 
     totals = by_key(export_d1.collect_totals(conn), export_d1.TOTALS_COLUMNS)
 
-    assert totals[("me#tag", "e9a1", "overall", "")]["kills"] == 10
-    assert totals[("me#tag", "e11a5", "overall", "")]["kills"] == 30
-    assert totals[("me#tag", "", "overall", "")]["kills"] == 40
+    assert totals[("me#tag", "e9a1", "overall", "", "")]["kills"] == 10
+    assert totals[("me#tag", "e11a5", "overall", "", "")]["kills"] == 30
+    assert totals[("me#tag", "", "overall", "", "")]["kills"] == 40
     # Combined in the current act is one match with two appearances.
-    combined = totals[("combined", "e11a5", "overall", "")]
+    combined = totals[("combined", "e11a5", "overall", "", "")]
     assert combined["kills"] == 35
     assert combined["matches"] == 1
 
@@ -51,8 +56,8 @@ def test_an_act_an_account_did_not_play_has_no_rows(conn):
     totals = by_key(export_d1.collect_totals(conn), export_d1.TOTALS_COLUMNS)
     standings = by_key(export_d1.collect_standings(conn), export_d1.STANDINGS_COLUMNS)
 
-    assert ("mate#tag", "e11a5", "overall", "") in totals
-    assert ("mate#tag", "e9a1", "overall", "") not in totals
+    assert ("mate#tag", "e11a5", "overall", "", "") in totals
+    assert ("mate#tag", "e9a1", "overall", "", "") not in totals
     assert ("mate#tag", "e11a5") in standings
     assert ("mate#tag", "e9a1") not in standings
 
@@ -110,9 +115,64 @@ def test_the_export_loads_into_the_published_schema(conn, tmp_path, monkeypatch)
 
 
 def test_only_the_splits_the_worker_serves_are_published(conn):
-    """month and act exist in db.SPLITS, but have no route on the Worker yet."""
+    """Every split in db.SPLITS has a route now, plus agent-map; nothing else goes."""
     two_acts(conn)
 
     kinds = {row[2] for row in export_d1.collect_totals(conn)}
 
-    assert kinds == {"overall", "agent", "map", "role"}
+    assert kinds == {"overall", "agent", "map", "role", "month", "act", "agent-map"}
+
+
+def test_splits_keep_the_order_the_local_queries_give(conn):
+    """position is what lets the Worker show trends oldest first."""
+    two_acts(conn)
+    totals = by_key(export_d1.collect_totals(conn), export_d1.TOTALS_COLUMNS)
+
+    months = sorted(
+        (row["position"], key[3])
+        for key, row in totals.items()
+        if key[:3] == ("me#tag", "", "month")
+    )
+    acts = sorted(
+        (row["position"], key[3])
+        for key, row in totals.items()
+        if key[:3] == ("me#tag", "", "act")
+    )
+
+    assert [month for _, month in months] == ["2024-08", "2026-09"]
+    assert [act for _, act in acts] == ["e9a1", "e11a5"]
+
+
+def test_agent_map_rows_carry_the_map_apart_from_the_agent(conn):
+    two_acts(conn)
+    totals = by_key(export_d1.collect_totals(conn), export_d1.TOTALS_COLUMNS)
+
+    row = totals[("me#tag", "", "agent-map", "Jett", "Ascent")]
+
+    assert (row["matches"], row["kills"]) == (2, 40)
+    assert ("me#tag", "", "agent", "Jett", "") in totals
+
+
+def test_kast_aces_and_flawless_rounds_are_published(conn):
+    two_acts(conn)
+    totals = by_key(export_d1.collect_totals(conn), export_d1.TOTALS_COLUMNS)
+
+    row = totals[("me#tag", "", "overall", "", "")]
+
+    # Two appearances at STATS' 14 KAST rounds, 0 aces and 1 flawless round.
+    assert (row["kast_rounds"], row["aces"], row["flawless_rounds"]) == (28, 0, 2)
+
+
+def test_sides_and_weapons_are_published_per_account_and_act(conn):
+    add_match(conn, "match-1", [(ME, {})])
+    add_rounds(conn, "match-1", [("Blue", "Blue", 2), ("Red", "Red", 0)])
+    add_weapon_kills(conn, "match-1", {"Vandal": ("Weapon", 2)})
+
+    sides = by_key(export_d1.collect_sides(conn), export_d1.SIDES_COLUMNS)
+    weapons = by_key(export_d1.collect_weapons(conn), export_d1.WEAPONS_COLUMNS)
+
+    assert sides[("me#tag", "e11a5", "attack")]["kills"] == 2
+    assert sides[("combined", "", "defence")]["rounds"] == 1
+    vandal = weapons[("me#tag", "", "Vandal")]
+    assert (vandal["kills"], vandal["rounds"], vandal["position"]) == (2, 2, 0)
+    assert ("mate#tag", "", "Vandal") not in weapons
