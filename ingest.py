@@ -683,6 +683,7 @@ def main(argv=None):
     try:
         db.create_tables(conn)
         db.prefill_maps(conn, config.load_maps(config.MAP_PATH))
+        agents = config.load_agents(config.AGENT_PATH)
 
         for name, tag in accounts:
             label = f"{name}#{tag}"
@@ -708,7 +709,14 @@ def main(argv=None):
 
         mode = "full sweep" if args.full else "stopping at stored matches"
         print(f"{total_matches} new matches across {len(accounts)} accounts ({mode})")
+        db.set_agent_roles(conn, agents)
         db.refresh_statistics(conn)
+        for agent in db.agents_without_role(conn):
+            print(
+                f"{agent} has no role in {config.AGENT_PATH.name}, "
+                "so --split role counts their matches as Unknown",
+                file=sys.stderr,
+            )
 
     finally:
         conn.close()

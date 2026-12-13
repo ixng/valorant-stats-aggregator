@@ -68,7 +68,7 @@ interface Season {
 const EVERY_ACT = "";
 const ALL = "all";
 
-const SPLITS = ["overall", "agent", "map"];
+const SPLITS = ["overall", "agent", "role", "map"];
 
 const HEADERS = {
   "content-type": "application/json; charset=utf-8",
@@ -162,14 +162,20 @@ async function index(env: Env): Promise<Response> {
     seasons: acts,
     accounts: accounts.results.map(({ account }) => {
       const base = `/stats/${encodeURIComponent(account)}`;
-      return { account, overall: base, agents: `${base}/agent`, maps: `${base}/map` };
+      return {
+        account,
+        overall: base,
+        agents: `${base}/agent`,
+        roles: `${base}/role`,
+        maps: `${base}/map`,
+      };
     }),
     notes: {
       queue: "competitive only",
       season:
         "every stats route shows the latest act by default; add ?season=e11a5 for one act or ?season=all for every act combined",
       matches:
-        "distinct matches in the overall view; in the agent view, matches in which that agent was played",
+        "distinct matches in the overall view; in the agent and role views, matches in which that agent or role was played",
       rank: "per account only, on the overall view; the tier held going into the latest match in the act",
     },
   });
@@ -192,7 +198,13 @@ export default {
     const splitKind = parts.length === 3 ? decodeURIComponent(parts[2]) : "overall";
 
     if (!SPLITS.includes(splitKind)) {
-      return json({ error: `unknown split ${splitKind}`, expected: ["agent", "map"] }, 404);
+      return json(
+        {
+          error: `unknown split ${splitKind}`,
+          expected: SPLITS.filter((split) => split !== "overall"),
+        },
+        404,
+      );
     }
 
     const acts = await seasons(env);

@@ -12,6 +12,11 @@ DB_PATH = ROOT / "valstats.db"
 CONFIG_PATH = ROOT / "accounts.toml"
 MAP_PATH = ROOT / "maps.toml"
 WEAPON_PATH = ROOT / "weapons.toml"
+AGENT_PATH = ROOT / "agents.toml"
+
+# The four roles Riot sorts agents into. agents.toml is checked against them,
+# so a misspelt role fails loudly instead of making a fifth row in --split role.
+ROLES = ("Controller", "Duelist", "Initiator", "Sentinel")
 OUT_PATH = ROOT / "worker" / "stats.sql"
 
 
@@ -132,6 +137,27 @@ def load_weapons(path):
     Raises ConfigError as _load_ids_and_names describes.
     """
     return dict(_load_ids_and_names(path, "weapons"))
+
+
+def load_agents(path):
+    """Read every agent's role and return a list of (agent_id, name, role) triples.
+
+    Raises ConfigError as _load_ids_and_names describes, and also if an entry's
+    role is missing or is not one of ROLES.
+    """
+    data = _read_toml(path)
+    triples = []
+    for position, (agent_id, name) in enumerate(
+        _load_ids_and_names(path, "agents"), start=1
+    ):
+        role = data["agents"][position - 1].get("role")
+        if role not in ROLES:
+            raise ConfigError(
+                f"{path}: entry {position}: {name}'s role {role!r} "
+                f"is not one of {', '.join(ROLES)}."
+            )
+        triples.append((agent_id, name, role))
+    return triples
 
 
 def load_api_key():

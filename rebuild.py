@@ -58,11 +58,12 @@ def archived_matches(conn):
         yield json.loads(zlib.decompress(raw))
 
 
-def rebuild(source, target, maps):
+def rebuild(source, target, maps, agents=()):
     """Fill target, an empty database, from source's archive. Returns matches replayed.
 
-    Maps from the config go in before any match, as ingest.main does, so the
-    config's names and standard-map flags win over the API's.
+    Maps from the config go in before any match and agent roles after them,
+    as ingest.main does, so the config's names and standard-map flags win over
+    the API's and every stored agent the config lists has its role.
     """
     db.create_tables(target)
     db.prefill_maps(target, maps)
@@ -76,6 +77,7 @@ def rebuild(source, target, maps):
         ingest.save_match(target, match)
         replayed += 1
 
+    db.set_agent_roles(target, agents)
     db.refresh_statistics(target)
     return replayed
 
@@ -160,7 +162,12 @@ def main(argv=None):
     source.row_factory = sqlite3.Row
     target = db.connect(target_path)
     try:
-        replayed = rebuild(source, target, config.load_maps(config.MAP_PATH))
+        replayed = rebuild(
+            source,
+            target,
+            config.load_maps(config.MAP_PATH),
+            config.load_agents(config.AGENT_PATH),
+        )
         found = differences(target, source_path)
     finally:
         source.close()

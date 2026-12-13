@@ -41,6 +41,24 @@ def test_the_real_weapons_file_loads():
     assert names["856d9a7e-4b06-dc37-15dc-9d809c37cb90"] == "Headhunter"
 
 
+def test_the_real_agents_file_gives_every_agent_a_known_role():
+    agents = config.load_agents(config.AGENT_PATH)
+    assert len(agents) == 30
+    assert {role for _, _, role in agents} == set(config.ROLES)
+
+
+def test_a_misspelt_role_is_refused(tmp_path):
+    path = tmp_path / "agents.toml"
+    path.write_text(
+        '[[agents]]\nid = "a"\nname = "Jett"\nrole = "Duelist"\n\n'
+        '[[agents]]\nid = "b"\nname = "Sova"\nrole = "Initator"\n'
+    )
+    with pytest.raises(
+        config.ConfigError, match=re.escape("entry 2: Sova's role 'Initator'")
+    ):
+        config.load_agents(path)
+
+
 # --- load_accounts rejections ---
 
 ACCOUNT_CASES = [

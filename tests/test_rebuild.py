@@ -171,3 +171,15 @@ def test_differences_reports_a_changed_value(rebuilt, old_path):
     rebuilt.commit()
 
     assert rebuild.differences(rebuilt, old_path) == [("performances", 2, 2)]
+
+
+def test_rebuild_gives_agents_their_roles(old_path):
+    source = db.connect(old_path)
+    target = db.connect(":memory:")
+    rebuild.rebuild(source, target, MAPS, [("agent-jett", "Jett", "Duelist")])
+    source.close()
+
+    (row,) = db.split_stats(target, "role")
+    target.close()
+
+    assert (row["split_value"], row["kills"]) == ("Duelist", 42)

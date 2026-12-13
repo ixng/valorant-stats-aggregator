@@ -1,0 +1,164 @@
+# Every agent's role, which match data never includes.
+#
+# Applied to the agents lookup table after each ingest and rebuild. Only agents
+# a stored match contains are given a role: one listed here that nobody has
+# played gets no row. A new agent the file does not list yet shows up under
+# "Unknown" in --split role, and ingest.py names it at the end of every run
+# until it is added here.
+#
+# Ids and roles come from GET https://valorant-api.com/v1/agents?isPlayableCharacter=true
+# on 2026-12-13. The ids match the ones the HenrikDev match data uses.
+#
+# Not listed: the agent the API names "Unknown", id
+# 773f0c78-4486-752b-68ef-4585d7f4b848, a placeholder seen only in an
+# ability draft match. It has no role, so it is left without one.
+
+[[agents]]
+id = "41fb69c1-4189-7b37-f117-bcaf1e96f1bf"
+name = "Astra"
+role = "Controller"
+
+[[agents]]
+id = "5f8d3a7f-467b-97f3-062c-13acf203c006"
+name = "Breach"
+role = "Initiator"
+
+[[agents]]
+id = "9f0d8ba9-4140-b941-57d3-a7ad57c6b417"
+name = "Brimstone"
+role = "Controller"
+
+[[agents]]
+id = "22697a3d-45bf-8dd7-4fec-84a9e28c69d7"
+name = "Chamber"
+role = "Sentinel"
+
+[[agents]]
+id = "1dbf2edd-4729-0984-3115-daa5eed44993"
+name = "Clove"
+role = "Controller"
+
+[[agents]]
+id = "117ed9e3-49f3-6512-3ccf-0cada7e3823b"
+name = "Cypher"
+role = "Sentinel"
+
+[[agents]]
+id = "cc8b64c8-4b25-4ff9-6e7f-37b4da43d235"
+name = "Deadlock"
+role = "Sentinel"
+
+[[agents]]
+id = "dade69b4-4f5a-8528-247b-219e5a1facd6"
+name = "Fade"
+role = "Initiator"
+
+[[agents]]
+id = "e370fa57-4757-3604-3648-499e1f642d3f"
+name = "Gekko"
+role = "Initiator"
+
+[[agents]]
+id = "95b78ed7-4637-86d9-7e41-71ba8c293152"
+name = "Harbor"
+role = "Controller"
+
+[[agents]]
+id = "ddd5a15c-4fbe-42fa-3789-11a55ca5ee04"
+name = "Hush"
+role = "Duelist"
+
+[[agents]]
+id = "0e38b510-41a8-5780-5e8f-568b2a4f2d6c"
+name = "Iso"
+role = "Duelist"
+
+[[agents]]
+id = "add6443a-41bd-e414-f6ad-e58d267f4e95"
+name = "Jett"
+role = "Duelist"
+
+[[agents]]
+id = "601dbbe7-43ce-be57-2a40-4abd24953621"
+name = "KAY/O"
+role = "Initiator"
+
+[[agents]]
+id = "1e58de9c-4950-5125-93e9-a0aee9f98746"
+name = "Killjoy"
+role = "Sentinel"
+
+[[agents]]
+id = "7c8a4701-4de6-9355-b254-e09bc2a34b72"
+name = "Miks"
+role = "Controller"
+
+[[agents]]
+id = "bb2a4828-46eb-8cd1-e765-15848195d751"
+name = "Neon"
+role = "Duelist"
+
+[[agents]]
+id = "8e253930-4c05-31dd-1b6c-968525494517"
+name = "Omen"
+role = "Controller"
+
+[[agents]]
+id = "eb93336a-449b-9c1b-0a54-a891f7921d69"
+name = "Phoenix"
+role = "Duelist"
+
+[[agents]]
+id = "f94c3b30-42be-e959-889c-5aa313dba261"
+name = "Raze"
+role = "Duelist"
+
+[[agents]]
+id = "a3bfb853-43b2-7238-a4f1-ad90e9e46bcc"
+name = "Reyna"
+role = "Duelist"
+
+[[agents]]
+id = "569fdd95-4d10-43ab-ca70-79becc718b46"
+name = "Sage"
+role = "Sentinel"
+
+[[agents]]
+id = "6f2a04ca-43e0-be17-7f36-b3908627744d"
+name = "Skye"
+role = "Initiator"
+
+[[agents]]
+id = "320b2a48-4d9b-a075-30f1-1f93a9b638fa"
+name = "Sova"
+role = "Initiator"
+
+[[agents]]
+id = "b444168c-4e35-8076-db47-ef9bf368f384"
+name = "Tejo"
+role = "Initiator"
+
+[[agents]]
+id = "92eeef5d-43b5-1d4a-8d03-b3927a09034b"
+name = "Veto"
+role = "Sentinel"
+
+[[agents]]
+id = "707eab51-4836-f488-046a-cda6bf494859"
+name = "Viper"
+role = "Controller"
+
+[[agents]]
+id = "efba5359-4016-a1e5-7626-b1ae76895940"
+name = "Vyse"
+role = "Sentinel"
+
+[[agents]]
+id = "df1cb487-4902-002e-5c17-d28e83e78588"
+name = "Waylay"
+role = "Duelist"
+
+[[agents]]
+id = "7f94d92c-4234-0a36-9646-3a87eb8b5c89"
+name = "Yoru"
+role = "Duelist"
