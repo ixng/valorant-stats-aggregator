@@ -8,7 +8,7 @@ contaminate another.
 
 import pytest
 
-import db
+import db as queries
 
 # One player's stat line. Tests override only the fields they care about.
 STATS = {
@@ -39,31 +39,37 @@ STRANGER = "puuid-stranger"
 
 
 @pytest.fixture
-def conn(request):
-    """Django's test database, with the lookups every test needs, rolled back after."""
-    # pytest-django's db fixture, asked for by name because the parameter
-    # would otherwise hide the db module.
-    request.getfixturevalue("db")
-    connection = db.connect()
-    db.insert_map(
+def conn(db):
+    """Django's test database, with the lookups every test needs, rolled back after.
+
+    db is pytest-django's fixture, named as a parameter so pytest-django sees
+    at collection time that the test needs a database. Asked for any other
+    way, it can miss that, build no test database, and leave Django pointing
+    at the real file. The db module is imported as queries for that reason.
+    """
+    connection = queries.connect()
+    name = str(connection.settings_dict["NAME"])
+    # Every test database here is in memory. Anything else is a real file.
+    assert "mode=memory" in name, f"refusing to run a test against {name}"
+    queries.insert_map(
         connection, {"map_id": "map-ascent", "name": "Ascent", "is_standard_map": 1}
     )
-    db.insert_queue(
+    queries.insert_queue(
         connection,
         {"queue_id": "competitive", "mode_type": "standard", "name": "Competitive"},
     )
-    db.insert_queue(
+    queries.insert_queue(
         connection, {"queue_id": "deathmatch", "mode_type": "dm", "name": "Deathmatch"}
     )
-    db.insert_agents(connection, [{"agent_id": "agent-jett", "name": "Jett"}])
-    db.insert_tiers(
+    queries.insert_agents(connection, [{"agent_id": "agent-jett", "name": "Jett"}])
+    queries.insert_tiers(
         connection,
         [{"tier_id": tier_id, "name": name} for tier_id, name in TIERS.items()],
     )
     # ME and MATE are tracked. STRANGER deliberately is not, so a test can
     # prove that untracked players in a stored match contribute nothing.
-    db.save_account(connection, ME, "me", "tag")
-    db.save_account(connection, MATE, "mate", "tag")
+    queries.save_account(connection, ME, "me", "tag")
+    queries.save_account(connection, MATE, "mate", "tag")
     return connection
 
 
@@ -84,7 +90,7 @@ def add_match(
     players is an iterable of (puuid, stat overrides). Everything a test does
     not name takes the value in STATS.
     """
-    db.insert_match(
+    queries.insert_match(
         conn,
         {
             "match_id": match_id,
@@ -94,7 +100,7 @@ def add_match(
             "season": season,
         },
     )
-    db.insert_teams(
+    queries.insert_teams(
         conn,
         [
             {
@@ -106,7 +112,7 @@ def add_match(
             }
         ],
     )
-    db.insert_performances(
+    queries.insert_performances(
         conn,
         [
             {
