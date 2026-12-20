@@ -1,0 +1,35 @@
+{% load figures %}{% if not panel.rows %}
+  <p class="empty">No competitive matches in this selection.</p>
+{% else %}
+  <div class="table-wrap">
+    <table class="stats">
+      <thead>
+        <tr>
+          <th scope="col" class="label">Weapon</th>
+          <th scope="col" class="text">Type</th>
+          <th scope="col">Kills</th>
+          <th scope="col">Kill share %</th>
+          <th scope="col">Rounds carried</th>
+          <th scope="col">Round win %</th>
+          <th scope="col"><abbr title="Kills per round carried">KPR</abbr></th>
+          <th scope="col">ADR</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in panel.rows %}
+          <tr data-row="{{ row.weapon }}">
+            <th scope="row" class="label">{{ row.weapon }}</th>
+            <td class="text">{{ row.weapon_type }}</td>
+            <td data-stat="kills">{{ row.kills }}</td>
+            <td data-stat="kill_share">{{ row.kill_share|fixed:1 }}</td>
+            <td data-stat="rounds">{{ row.rounds }}</td>
+            <td data-stat="round_win_rate">{{ row.round_win_rate|fixed:1 }}</td>
+            <td data-stat="kpr">{{ row.kpr|fixed:2 }}</td>
+            <td data-stat="adr">{{ row.adr|fixed:1 }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="note">Kills and kill share are kills made with the weapon. Rounds carried, round win %, KPR and ADR cover the rounds it was carried in, counting every kill and all damage in them whichever weapon made them. Abilities are never carried, so they have kills and no rounds.</p>
+{% endif %}

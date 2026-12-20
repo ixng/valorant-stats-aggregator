@@ -861,6 +861,8 @@ def run(args):
 
     Reports fetched, new and unavailable counts per account, keeps going when one
     account fails, and returns 1 if any did so the caller can exit non-zero.
+    Records the run in ingest_runs, for the dashboard's status page; a run that
+    stops early, such as on a rejected key, is left without a finish time.
     With --match, fetches only those matches instead, and returns 1 if any
     could not be stored. Either way it then writes the D1 export, and with
     --publish loads it, returning 1 if either step did not happen.
@@ -870,12 +872,19 @@ def run(args):
     conn = db.connect()
     failures = 0
     total_matches = 0
+    started_at = db.utc_now()
+    mode = "match" if args.match else "full" if args.full else "sweep"
+    db.start_ingest_run(conn, started_at, mode)
     db.prefill_maps(conn, config.load_maps(config.MAP_PATH))
     agents = config.load_agents(config.AGENT_PATH)
 
     if args.match:
         try:
+            before = db.fetch_value(conn, "SELECT COUNT(*) FROM matches")
             failures = ingest_matches(conn, args.match, api_key)
+            total_matches = (
+                db.fetch_value(conn, "SELECT COUNT(*) FROM matches") - before
+            )
         except api.InvalidApiKey as e:
             print(f" ERROR: {e}", file=sys.stderr)
             sys.exit(1)
@@ -914,6 +923,7 @@ def run(args):
             "so --split role counts their matches as Unknown",
             file=sys.stderr,
         )
+    db.finish_ingest_run(conn, started_at, db.utc_now(), total_matches, failures)
 
     exported = export_and_publish(args.publish, failures)
     if failures > 0 or not exported:

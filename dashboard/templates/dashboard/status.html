@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% load figures %}
+
+{% block title %}Status · valstats{% endblock %}
+
+{% block content %}
+  <h1>Ingestion status</h1>
+
+  <h2>Accounts</h2>
+  <div class="table-wrap">
+    <table class="stats">
+      <thead>
+        <tr>
+          <th scope="col" class="label">Account</th>
+          <th scope="col">Matches stored</th>
+          <th scope="col">Newest match (UTC)</th>
+          <th scope="col">Synced through (UTC)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for account in accounts %}
+          <tr data-row="{{ account.label }}">
+            <th scope="row" class="label">{{ account.label }}</th>
+            <td data-stat="matches">{{ account.matches }}</td>
+            <td data-stat="newest_match">{{ account.newest_match|when }}</td>
+            <td data-stat="synced_through">{{ account.synced_through|when }}</td>
+          </tr>
+        {% empty %}
+          <tr><td colspan="4" class="empty">No accounts stored. Run python manage.py ingest.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="note">Every queue counts here. Synced through is the newest match the account's own history listed on the last run that finished for it; the next run stops paging once it is back past it.</p>
+
+  <h2>Latest ingest runs</h2>
+  <div class="table-wrap">
+    <table class="stats">
+      <thead>
+        <tr>
+          <th scope="col" class="label">Started (UTC)</th>
+          <th scope="col" class="text">Mode</th>
+          <th scope="col">Finished (UTC)</th>
+          <th scope="col">New matches</th>
+          <th scope="col">Failed accounts</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for run in runs %}
+          <tr data-row="{{ run.started_at }}">
+            <th scope="row" class="label">{{ run.started_at|when }}</th>
+            <td class="text">{{ run.mode }}</td>
+            <td data-stat="finished_at">{% if run.finished_at %}{{ run.finished_at|when }}{% else %}<span class="status serious">Did not finish</span>{% endif %}</td>
+            <td data-stat="new_matches">{{ run.new_matches|count }}</td>
+            <td data-stat="failed_accounts">{% if run.failed_accounts %}<span class="status critical">{{ run.failed_accounts }}</span>{% else %}{{ run.failed_accounts|count }}{% endif %}</td>
+          </tr>
+        {% empty %}
+          <tr><td colspan="5" class="empty">No run recorded yet. Runs are recorded from this version of manage.py ingest on.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% endblock %}

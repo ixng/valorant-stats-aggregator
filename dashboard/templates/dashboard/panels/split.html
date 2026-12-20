@@ -1,0 +1,32 @@
+{% if not panel.rows %}
+  <p class="empty">No competitive matches in this selection.</p>
+{% else %}
+  {% if panel.charts %}
+    <div class="charts">
+      {% for chart in panel.charts %}
+        <figure class="chart">
+          <figcaption>{{ chart.title }} by {{ split }}</figcaption>
+          <div class="chart-frame"><canvas data-chart="{{ chart.element_id }}" role="img" aria-label="{{ chart.title }} by {{ split }}, oldest first. The table below holds every value."></canvas></div>
+          {{ chart.data|json_script:chart.element_id }}
+        </figure>
+      {% endfor %}
+    </div>
+  {% endif %}
+  <div class="table-wrap">
+    <table class="stats">
+      <thead>{% include "dashboard/_stat_head.html" with first=split|capfirst %}</thead>
+      <tbody>
+        {% for row in panel.rows %}
+          <tr data-row="{{ row.label }}"><th scope="row" class="label">{{ row.label }}</th>{% include "dashboard/_stat_cells.html" %}</tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if split == "agent" or split == "role" %}
+    <p class="note">Matches counts games in which that {{ split }} was played, so with more than one account chosen these rows can total more than the overview.</p>
+  {% elif split == "month" or split == "act" %}
+    <p class="note">Oldest first. Months are UTC calendar months. A chart is drawn for a measure only when at least three periods have a value and they are not all equal.</p>
+  {% else %}
+    <p class="note">Most played first.</p>
+  {% endif %}
+{% endif %}

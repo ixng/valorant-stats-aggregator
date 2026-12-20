@@ -1,0 +1,12 @@
+{% load figures %}<td data-stat="matches">{{ row.matches }}</td>
+<td data-stat="wins">{{ row.wins|count }}</td>
+<td data-stat="win_rate">{{ row.win_rate|fixed:1 }}</td>
+<td data-stat="kd">{{ row.kd|fixed:2 }}</td>
+<td data-stat="acs">{{ row.acs|fixed:1 }}</td>
+<td data-stat="adr">{{ row.adr|fixed:1 }}</td>
+<td data-stat="dd_delta" class="delta {{ row.dd_delta|direction }}">{{ row.dd_delta|delta:1 }}</td>
+<td data-stat="kast">{{ row.kast|fixed:1 }}</td>
+<td data-stat="hs_percent">{{ row.hs_percent|fixed:1 }}</td>
+<td data-stat="first_bloods">{{ row.first_bloods|count }}</td>
+<td data-stat="aces">{{ row.aces|count }}</td>
+<td data-stat="flawless">{{ row.flawless|count }}</td>
