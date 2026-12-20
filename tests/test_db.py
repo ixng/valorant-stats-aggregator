@@ -6,11 +6,11 @@ another.
 """
 
 import re
-import sqlite3
 from datetime import date, datetime
 
 import pytest
 from conftest import MATE, ME, STRANGER, add_match
+from django.db import IntegrityError
 
 import db
 
@@ -63,7 +63,7 @@ def test_untracked_players_are_excluded(conn):
     # No save_account call, so the JOIN on accounts drops the row.
     add_match(conn, "match-shared", [(ME, {}), (MATE, {}), (STRANGER, {})])
 
-    stored_rows = conn.execute("SELECT COUNT(*) FROM performances").fetchone()[0]
+    stored_rows = db.fetch_value(conn, "SELECT COUNT(*) FROM performances")
     totals = db.headline_stats(conn)
 
     # Three rows in, two out. The stored count separates "the join excluded
@@ -191,7 +191,7 @@ def test_storing_a_match_twice_changes_nothing(conn):
     # Comparing whole rows catches a double count in any column, not just the
     # ones other tests name.
     assert first == second
-    assert conn.execute("SELECT COUNT(*) FROM performances").fetchone()[0] == 1
+    assert db.fetch_value(conn, "SELECT COUNT(*) FROM performances") == 1
 
 
 def test_season_filter_keeps_only_that_act(conn):
@@ -393,7 +393,6 @@ def add_rounds(conn, match_id, rounds, puuid=ME):
             for number, (_, _, kills, *weapon) in enumerate(rounds)
         ],
     )
-    conn.commit()
 
 
 def test_side_stats_splits_rounds_by_who_attacked(conn):
@@ -452,17 +451,19 @@ def add_agents(conn, *agent_ids):
 def test_roles_are_set_and_the_apis_name_is_kept(conn):
     db.set_agent_roles(conn, [("agent-jett", "Jett (config)", "Duelist")])
 
-    row = conn.execute("SELECT name, role FROM agents WHERE agent_id = 'agent-jett'")
+    row = db.fetch_one(
+        conn, "SELECT name, role FROM agents WHERE agent_id = 'agent-jett'"
+    )
 
-    assert tuple(row.fetchone()) == ("Jett", "Duelist")
+    assert row == {"name": "Jett", "role": "Duelist"}
 
 
 def test_an_agent_nobody_played_is_not_added(conn):
     db.set_agent_roles(conn, ROLES)
 
-    names = conn.execute("SELECT agent_id FROM agents").fetchall()
+    names = db.fetch_all(conn, "SELECT agent_id FROM agents")
 
-    assert [row[0] for row in names] == ["agent-jett"]
+    assert [row["agent_id"] for row in names] == ["agent-jett"]
 
 
 def test_a_match_never_clears_a_role(conn):
@@ -470,9 +471,9 @@ def test_a_match_never_clears_a_role(conn):
     db.set_agent_roles(conn, ROLES)
     db.insert_agents(conn, [{"agent_id": "agent-sova", "name": "Sova"}])
 
-    row = conn.execute("SELECT role FROM agents WHERE agent_id = 'agent-sova'")
+    role = db.fetch_value(conn, "SELECT role FROM agents WHERE agent_id = 'agent-sova'")
 
-    assert row.fetchone()[0] == "Initiator"
+    assert role == "Initiator"
 
 
 def test_role_split_groups_agents_and_files_the_roleless_as_unknown(conn):
@@ -541,7 +542,6 @@ def add_weapon_kills(conn, match_id, kills, puuid=ME):
             for weapon, (kind, count) in kills.items()
         ],
     )
-    conn.commit()
 
 
 def test_weapon_stats_keeps_kills_with_apart_from_rounds_carried(conn):
@@ -775,7 +775,9 @@ def test_agent_map_rows_add_up_to_the_agent_row(conn):
     db.insert_map(conn, {"map_id": "map-bind", "name": "Bind", "is_standard_map": 1})
     add_match(conn, "match-1", [(ME, {"kills": 1}), (MATE, {"kills": 2})])
     add_match(conn, "match-2", [(ME, {"kills": 4})])
-    conn.execute("UPDATE matches SET map_id = 'map-bind' WHERE match_id = 'match-2'")
+    db.execute(
+        conn, "UPDATE matches SET map_id = 'map-bind' WHERE match_id = 'match-2'"
+    )
 
     pairs = db.agent_map_stats(conn)
     (jett,) = db.split_stats(conn, "agent")
@@ -860,18 +862,21 @@ def test_refreshing_statistics_records_counts_and_changes_no_data(conn):
     db.refresh_statistics(conn)
     db.refresh_statistics(conn)
 
-    counts = dict(conn.execute("SELECT tbl, stat FROM sqlite_stat1"))
+    counts = {
+        row["tbl"]: row["stat"]
+        for row in db.fetch_all(conn, "SELECT tbl, stat FROM sqlite_stat1")
+    }
     assert counts["performances"].split()[0] == "2"
     assert dict(db.headline_stats(conn)) == before
 
 
 def test_foreign_keys_are_enforced(conn):
-    """connect() sets PRAGMA foreign_keys = ON, which is per connection.
+    """Django turns on PRAGMA foreign_keys for every SQLite connection it opens.
 
     SQLite ignores foreign keys by default, and the setting does not live in
-    the file, so a connection opened anywhere else in the codebase without the
-    pragma would accept a match pointing at a map that does not exist. This
-    test exists to catch that pragma being dropped from connect().
+    the file, so a connection without the pragma would accept a match pointing
+    at a map that does not exist. Every query now goes through Django's
+    connection, so this catches the pragma going missing from it.
     """
     orphan = {
         "match_id": "match-orphan",
@@ -881,5 +886,5 @@ def test_foreign_keys_are_enforced(conn):
         "season": "e11a5",
     }
 
-    with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY constraint failed"):
+    with pytest.raises(IntegrityError, match="FOREIGN KEY constraint failed"):
         db.insert_match(conn, orphan)

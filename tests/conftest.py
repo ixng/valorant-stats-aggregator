@@ -1,7 +1,9 @@
-"""Shared fixtures: an in-memory database with the real schema, and a way to fill it.
+"""Shared fixtures: a database with the real schema, and a way to fill it.
 
-Every test gets its own database, so nothing depends on valstats.db existing
-and no test can contaminate another.
+The schema comes from running the migrations, once per test run, into an
+in-memory database. Each test runs inside a transaction that is rolled back
+afterwards, so nothing depends on valstats.db existing and no test can
+contaminate another.
 """
 
 import pytest
@@ -37,10 +39,12 @@ STRANGER = "puuid-stranger"
 
 
 @pytest.fixture
-def conn():
-    """A fresh empty database per test, with the real schema."""
-    connection = db.connect(":memory:")
-    db.create_tables(connection)
+def conn(request):
+    """Django's test database, with the lookups every test needs, rolled back after."""
+    # pytest-django's db fixture, asked for by name because the parameter
+    # would otherwise hide the db module.
+    request.getfixturevalue("db")
+    connection = db.connect()
     db.insert_map(
         connection, {"map_id": "map-ascent", "name": "Ascent", "is_standard_map": 1}
     )
@@ -60,9 +64,7 @@ def conn():
     # prove that untracked players in a stored match contribute nothing.
     db.save_account(connection, ME, "me", "tag")
     db.save_account(connection, MATE, "mate", "tag")
-    connection.commit()
-    yield connection
-    connection.close()
+    return connection
 
 
 def add_match(
@@ -118,4 +120,3 @@ def add_match(
             for puuid, overrides in players
         ],
     )
-    conn.commit()

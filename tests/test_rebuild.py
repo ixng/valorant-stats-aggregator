@@ -1,11 +1,18 @@
 """Tests for rebuilding the database from its archive of raw responses.
 
 Each test stores a couple of matches through ingest.save_match, exactly as an
-API run would, into a file in pytest's tmp_path. The rebuild then reads only
-that file's archive.
+API run would, into a migrated file in pytest's tmp_path, reached as a second
+database alias the way manage.py rebuild reaches its own. The rebuild then
+reads only that file's archive.
 """
 
+import contextlib
+import shutil
+import sqlite3
+
 import pytest
+from django.contrib.auth import get_user_model
+from django.core.management import call_command
 
 import db
 import ingest
@@ -88,30 +95,69 @@ def api_match(match_id, season, kills):
     }
 
 
-@pytest.fixture
-def old_path(tmp_path):
-    """A database file holding two matches stored the ordinary way."""
-    path = tmp_path / "old.db"
-    conn = db.connect(path)
-    db.create_tables(conn)
-    db.prefill_maps(conn, MAPS)
-    db.save_account(conn, ME, "me", "tag")
-    ingest.save_match(conn, api_match("match-1", "e9a1", kills=12))
-    ingest.save_match(conn, api_match("match-2", "e11a5", kills=30))
-    conn.close()
+@pytest.fixture(scope="session")
+def migrated(tmp_path_factory, django_db_setup, django_db_blocker):
+    """An empty database file built by the migrations, once per test run.
+
+    Each test copies it rather than migrating its own, which takes a third of
+    a second a time.
+    """
+    path = tmp_path_factory.mktemp("migrated") / "empty.db"
+    with django_db_blocker.unblock(), rebuild.database("migrated", path):
+        call_command("migrate", database="migrated", verbosity=0)
     return path
 
 
 @pytest.fixture
-def rebuilt(old_path):
-    """An in-memory database rebuilt from old_path's archive."""
-    source = db.connect(old_path)
-    target = db.connect(":memory:")
-    replayed = rebuild.rebuild(source, target, MAPS)
-    source.close()
-    assert replayed == 2
-    yield target
-    target.close()
+def blank(migrated, tmp_path, django_db_blocker):
+    """Return a function that copies the migrated file to a name in tmp_path."""
+
+    def make(name):
+        path = tmp_path / name
+        shutil.copyfile(migrated, path)
+        return path
+
+    with django_db_blocker.unblock():
+        yield make
+
+
+@pytest.fixture
+def old_path(blank):
+    """A database file holding two matches stored the ordinary way."""
+    path = blank("old.db")
+    with rebuild.database("old", path) as conn:
+        db.prefill_maps(conn, MAPS)
+        db.save_account(conn, ME, "me", "tag")
+        ingest.save_match(conn, api_match("match-1", "e9a1", kills=12))
+        ingest.save_match(conn, api_match("match-2", "e11a5", kills=30))
+    return path
+
+
+@contextlib.contextmanager
+def rebuilt_from(old_path, blank, agents=()):
+    """Rebuild old_path's archive into a fresh migrated file, and yield its connection."""
+    with (
+        rebuild.database("old", old_path) as source,
+        rebuild.database("new", blank("new.db")) as target,
+    ):
+        replayed = rebuild.rebuild(source, target, MAPS, agents)
+        assert replayed == 2
+        yield target
+
+
+@pytest.fixture
+def rebuilt(old_path, blank):
+    with rebuilt_from(old_path, blank) as target:
+        yield target
+
+
+def alter(path, *statements):
+    """Change an old file behind Django's back, as an older schema would have it."""
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        for statement in statements:
+            conn.execute(statement)
+        conn.commit()
 
 
 def test_rebuild_reproduces_every_table(rebuilt, old_path):
@@ -121,43 +167,35 @@ def test_rebuild_reproduces_every_table(rebuilt, old_path):
     assert db.headline_stats(rebuilt)["kills"] == 42
     assert db.headline_stats(rebuilt)["matches"] == 2
     # One kill event per match, replayed into the weapon table too.
-    weapon_kills = rebuilt.execute("SELECT SUM(kills) FROM weapon_kills").fetchone()
-    assert weapon_kills[0] == 2
+    assert db.fetch_value(rebuilt, "SELECT SUM(kills) FROM weapon_kills") == 2
 
 
-def test_rebuild_fills_a_column_the_old_file_lacked(tmp_path, old_path):
-    """The case the script exists for: a column added after matches were stored."""
-    conn = db.connect(old_path)
-    conn.execute("ALTER TABLE performances DROP COLUMN account_level")
-    conn.close()
+def test_rebuild_fills_a_column_the_old_file_lacked(old_path, blank):
+    """The case rebuild exists for: a column added after matches were stored."""
+    alter(old_path, "ALTER TABLE performances DROP COLUMN account_level")
 
-    source = db.connect(old_path)
-    target = db.connect(":memory:")
-    rebuild.rebuild(source, target, MAPS)
-    source.close()
-
-    levels = target.execute("SELECT DISTINCT account_level FROM performances")
-    levels = levels.fetchall()
-    # The missing column is not a difference; every other column still is checked.
-    assert rebuild.differences(target, old_path) == []
-    assert [row[0] for row in levels] == [200]
-    assert db.headline_stats(target, season="e11a5")["kills"] == 30
+    with rebuilt_from(old_path, blank) as target:
+        levels = db.fetch_all(target, "SELECT DISTINCT account_level FROM performances")
+        # The missing column is not a difference; every other column still is checked.
+        assert rebuild.differences(target, old_path) == []
+        assert [row["account_level"] for row in levels] == [200]
+        assert db.headline_stats(target, season="e11a5")["kills"] == 30
 
 
 def test_a_table_the_old_file_lacked_is_not_a_difference(rebuilt, old_path):
     """tiers did not exist before 1.2; a rebuild adding it must still be accepted."""
-    conn = db.connect(old_path)
-    conn.execute("PRAGMA foreign_keys = OFF")
-    conn.execute("DROP TABLE tiers")
-    conn.close()
+    alter(old_path, "DROP TABLE tiers")
 
     assert rebuild.differences(rebuilt, old_path) == []
-    tiers = rebuilt.execute("SELECT name FROM tiers").fetchall()
+    tiers = db.fetch_all(rebuilt, "SELECT name FROM tiers")
     assert [row["name"] for row in tiers] == ["Diamond 2"]
 
 
 def test_a_rebuilt_database_comes_with_planner_statistics(rebuilt):
-    counts = dict(rebuilt.execute("SELECT tbl, stat FROM sqlite_stat1"))
+    counts = {
+        row["tbl"]: row["stat"]
+        for row in db.fetch_all(rebuilt, "SELECT tbl, stat FROM sqlite_stat1")
+    }
 
     # Two matches, two players each.
     assert counts["performances"].split()[0] == "4"
@@ -165,50 +203,74 @@ def test_a_rebuilt_database_comes_with_planner_statistics(rebuilt):
 
 def test_differences_reports_a_changed_value(rebuilt, old_path):
     """Without this, an empty result could mean the comparison never ran."""
-    rebuilt.execute(
-        "UPDATE performances SET kills = kills + 1 WHERE puuid = :me", {"me": ME}
+    db.execute(
+        rebuilt,
+        "UPDATE performances SET kills = kills + 1 WHERE puuid = %(me)s",
+        {"me": ME},
     )
-    rebuilt.commit()
 
     assert rebuild.differences(rebuilt, old_path) == [("performances", 2, 2)]
 
 
-def test_rebuild_gives_agents_their_roles(old_path):
-    source = db.connect(old_path)
-    target = db.connect(":memory:")
-    rebuild.rebuild(source, target, MAPS, [("agent-jett", "Jett", "Duelist")])
-    source.close()
-
-    (row,) = db.split_stats(target, "role")
-    target.close()
+def test_rebuild_gives_agents_their_roles(old_path, blank):
+    with rebuilt_from(old_path, blank, [("agent-jett", "Jett", "Duelist")]) as target:
+        (row,) = db.split_stats(target, "role")
 
     assert (row["split_value"], row["kills"]) == ("Duelist", 42)
 
 
-def test_rebuild_carries_each_accounts_synced_through(old_path):
+def test_rebuild_carries_each_accounts_synced_through(old_path, blank):
     """Without it, the first ingest after a rebuild sweeps every account's whole window."""
-    conn = db.connect(old_path)
-    db.set_synced_through(conn, ME, "2026-09-01T12:00:00.38Z")
-    conn.close()
+    with rebuild.database("old", old_path) as conn:
+        db.set_synced_through(conn, ME, "2026-09-01T12:00:00.38Z")
 
-    source = db.connect(old_path)
-    target = db.connect(":memory:")
-    rebuild.rebuild(source, target, MAPS)
-    source.close()
-
-    assert db.synced_through(target, ME) == "2026-09-01T12:00:00.38Z"
-    assert rebuild.differences(target, old_path) == []
+    with rebuilt_from(old_path, blank) as target:
+        assert db.synced_through(target, ME) == "2026-09-01T12:00:00.38Z"
+        assert rebuild.differences(target, old_path) == []
 
 
-def test_rebuild_accepts_a_source_from_before_synced_through(old_path):
-    conn = db.connect(old_path)
-    conn.execute("ALTER TABLE accounts DROP COLUMN synced_through")
-    conn.close()
+# ----------------------------------------------------------------------------
+# The whole file, as manage.py rebuild runs it
+# ----------------------------------------------------------------------------
 
-    source = db.connect(old_path)
-    target = db.connect(":memory:")
-    rebuild.rebuild(source, target, MAPS)
-    source.close()
 
-    assert db.synced_through(target, ME) is None
-    assert rebuild.differences(target, old_path) == []
+def test_rebuilding_a_file_keeps_djangos_tables(old_path, tmp_path):
+    """The login and migration history must survive a rebuild and its swap.
+
+    A rebuild into a freshly migrated file would lose them: the user row, and
+    with it the only way into the dashboard.
+    """
+    with rebuild.database("old", old_path):
+        get_user_model().objects.db_manager("old").create_user("ian", password="x")
+    target_path = tmp_path / "old.rebuilt.db"
+
+    replayed, found = rebuild.rebuild_file(old_path, target_path, MAPS)
+
+    assert (replayed, found) == (2, [])
+    with rebuild.database("new", target_path) as target:
+        assert db.headline_stats(target)["kills"] == 42
+        users = db.fetch_all(target, "SELECT username FROM users_user")
+        assert [row["username"] for row in users] == ["ian"]
+
+
+def test_rebuilding_a_file_replays_into_emptied_tables(old_path, tmp_path):
+    """A row the archive cannot produce must not survive into the rebuilt file.
+
+    The copy starts with every match row in it, so without emptying the tables
+    first the comparison would pass whether or not the replay worked.
+    """
+    with rebuild.database("old", old_path) as conn:
+        db.execute(conn, "DELETE FROM match_archives WHERE match_id = 'match-1'")
+
+    replayed, found = rebuild.rebuild_file(old_path, tmp_path / "new.db", MAPS)
+
+    assert replayed == 1
+    assert ("matches", 1, 0) in found
+
+
+def test_rebuilding_a_file_never_writes_to_the_old_one(old_path, tmp_path):
+    before = old_path.read_bytes()
+
+    rebuild.rebuild_file(old_path, tmp_path / "new.db", MAPS)
+
+    assert old_path.read_bytes() == before

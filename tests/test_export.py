@@ -88,16 +88,13 @@ def test_quote_escapes_text_and_writes_null():
 
 
 def test_the_export_loads_into_the_published_schema(conn, tmp_path, monkeypatch):
-    """Runs main against a real file and loads its output into worker/schema.sql.
+    """Runs main against the test database and loads its output into worker/schema.sql.
 
     Catches a column added to the export but not the schema, or the reverse,
     which neither side's own tests would notice.
     """
     two_acts(conn)
-    source = tmp_path / "valstats.db"
-    conn.backup(sqlite3.connect(source))
     out = tmp_path / "stats.sql"
-    monkeypatch.setattr(config, "DB_PATH", source)
     monkeypatch.setattr(config, "OUT_PATH", out)
 
     assert export_d1.main() == 0
