@@ -1,0 +1,153 @@
+"""Django settings for valstats.
+
+Everything that differs between a laptop and a server is read from the
+environment, through .env as HENRIK_KEY already is, so deploying is a change of
+variables and never of code (roadmap 2.0). The variables:
+
+    DEBUG           "true" on a development machine. Off unless set, so a
+                    server that forgot it fails closed rather than showing
+                    tracebacks to the world.
+    SECRET_KEY      Required unless DEBUG is on. Signs sessions and CSRF tokens.
+    ALLOWED_HOSTS   Comma-separated host names the site answers to.
+    DATABASE_URL    Defaults to the SQLite file config.DB_PATH names.
+
+Paths come from config.py, as the pipeline's do, so nothing depends on the
+directory the code is run from.
+"""
+
+import os
+
+import dj_database_url
+from django.core.exceptions import ImproperlyConfigured
+from dotenv import load_dotenv
+
+import config
+
+BASE_DIR = config.ROOT
+
+# Values already in the environment win over .env, so CI and a server's own
+# environment are never overridden by a stray file.
+load_dotenv(BASE_DIR / ".env")
+
+
+def env_flag(name, default=False):
+    """Read an on/off environment variable. Only true, 1 and yes mean on."""
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip().lower() in ("true", "1", "yes")
+
+
+DEBUG = env_flag("DEBUG")
+
+SECRET_KEY = os.environ.get("SECRET_KEY", "").strip()
+if not SECRET_KEY:
+    if not DEBUG:
+        raise ImproperlyConfigured(
+            "SECRET_KEY is not set. Set it in the environment, or set DEBUG=true "
+            "in .env on a development machine."
+        )
+    # Only ever used with DEBUG on. Sessions signed with it are worthless
+    # anywhere else, which is the point.
+    SECRET_KEY = "django-insecure-development-only"
+
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in os.environ.get("ALLOWED_HOSTS", "").split(",")
+    if host.strip()
+]
+
+INSTALLED_APPS = [
+    "django.contrib.admin",
+    "django.contrib.auth",
+    "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "django.contrib.messages",
+    "django.contrib.staticfiles",
+    "users",
+    "matches",
+    "dashboard",
+]
+
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.middleware.common.CommonMiddleware",
+    "django.middleware.csrf.CsrfViewMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # Every page requires a signed-in user unless its view opts out with
+    # login_not_required, as the login page itself does. A new page is private
+    # by default, so forgetting a decorator cannot publish it.
+    "django.contrib.auth.middleware.LoginRequiredMiddleware",
+    "django.contrib.messages.middleware.MessageMiddleware",
+    "django.middleware.clickjacking.XFrameOptionsMiddleware",
+]
+
+ROOT_URLCONF = "valstats.urls"
+
+TEMPLATES = [
+    {
+        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "DIRS": [BASE_DIR / "templates"],
+        "APP_DIRS": True,
+        "OPTIONS": {
+            "context_processors": [
+                "django.template.context_processors.request",
+                "django.contrib.auth.context_processors.auth",
+                "django.contrib.messages.context_processors.messages",
+            ],
+        },
+    },
+]
+
+WSGI_APPLICATION = "valstats.wsgi.application"
+
+# One database, the same file the pipeline writes. Django's SQLite backend
+# turns on PRAGMA foreign_keys for every connection it opens, which db.connect
+# does by hand today. Any other PRAGMA belongs in OPTIONS["init_command"] here
+# and nowhere else, so moving to PostgreSQL in 2.6 has one place to change.
+DATABASES = {
+    "default": dj_database_url.parse(
+        os.environ.get("DATABASE_URL", f"sqlite:///{config.DB_PATH}")
+    ),
+}
+
+AUTH_USER_MODEL = "users.User"
+
+LOGIN_URL = "login"
+LOGIN_REDIRECT_URL = "dashboard:index"
+LOGOUT_REDIRECT_URL = "login"
+
+AUTH_PASSWORD_VALIDATORS = [
+    {
+        "NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator",
+    },
+    {
+        "NAME": "django.contrib.auth.password_validation.MinimumLengthValidator",
+    },
+    {
+        "NAME": "django.contrib.auth.password_validation.CommonPasswordValidator",
+    },
+    {
+        "NAME": "django.contrib.auth.password_validation.NumericPasswordValidator",
+    },
+]
+
+LANGUAGE_CODE = "en-gb"
+
+# Match times are stored as UTC text, and Django keeps its own times in UTC
+# too. Conversion to local time happens at display, if at all.
+TIME_ZONE = "UTC"
+USE_I18N = True
+USE_TZ = True
+
+STATIC_URL = "static/"
+
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+# Cookies only over HTTPS once off a development machine. Caddy terminates
+# TLS in 2.7, so the flags are set here and the proxy header is trusted.
+if not DEBUG:
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")

@@ -47,8 +47,8 @@ With user accounts now in the scope, the web layer is written once in Django ins
 NEW ADDITIONS! Which progress from Milestone 6 onwards
 | SEASON | State |
 |---|---|
-| 1. Capture the data already archived but not stored | in progress |
-| 2. Django, including the web interface | not started |
+| 1. Capture the data already archived but not stored | done |
+| 2. Django, including the web interface | in progress |
 | 3. User accounts and queued ingestion | not started |
 | 4. Deployment and scheduled runs | not started |
 
@@ -59,7 +59,7 @@ NEW ADDITIONS! Which progress from Milestone 6 onwards
 
 Two runtime dependencies, `requests` and `python-dotenv` . Everything else is standard library: `sqlite3`, `tomllib`, `zlib`.
 
-Django for the web layer once it exists.
+Django for the web layer, with `dj-database-url` reading the database from `DATABASE_URL`.
 
 Match data comes from the [HenrikDev unofficial VALORANT API](https://docs.henrikdev.xyz/valorant/general), because Riot's official VALORANT API does not issue personal keys and a multi-account tracker is not an approved production use case.
 
@@ -133,6 +133,30 @@ tag = "bossm"
 `weapons.toml` names the three weapon ids the API sends without a name: Chamber's Headhunter and Tour de Force, and Neon's Overdrive, each identified from who used it across the archive.
 
 `agents.toml` gives every agent its role (Controller, Duelist, Initiator or Sentinel), which match data never includes. If you play an agent it does not list yet, `ingest.py` names them at the end of every run until it is added.
+
+### The Django site
+
+The dashboard is private, behind Django's login. Its settings come from the environment, through the same `.env` (`.env.example` lists them all). On a development machine, add:
+
+```
+DEBUG=true
+```
+
+Without `DEBUG=true`, Django refuses to start unless `SECRET_KEY` is set, so a server that forgot its settings fails closed.
+
+Migrations own the schema. A database that already has the match tables is marked as migrated for them, after taking a copy, and then migrated for real for Django's own tables:
+
+```bash
+cp valstats.db valstats.before-django.db
+python manage.py migrate matches 0001 --fake
+python manage.py migrate
+python manage.py createsuperuser
+python manage.py runserver
+```
+
+A fresh database skips the `--fake` line. Then sign in at http://127.0.0.1:8000/.
+
+Until the next part of Phase 2 moves `rebuild.py` onto migrations, `python rebuild.py --replace` builds a new file without Django's tables, so after a replace the login and migration records are gone. Run it before migrating, or not at all for now.
 
 ---
 
@@ -226,7 +250,7 @@ curl -s https://valstats-api.ixng.workers.dev/stats/combined | grep -E 'season|m
 
 ## Tests and CI
 
-168 tests, run by GitHub Actions on every push and every pull request along with
+190 tests, run by GitHub Actions on every push and every pull request along with
 `ruff` and `black --check`.
 
 ```bash
@@ -241,9 +265,11 @@ pytest -v
 | `tests/test_stats.py` | 16 | The formulas, per match, per side and per weapon, against figures worked out by hand, that no rounding happens, the zero-denominator cases, and how an agent's best map is chosen |
 | `tests/test_rebuild.py` | 8 | That the archive reproduces the database, fills a new column, gives agents their roles, carries each account's sync point, and that a changed value is caught |
 | `tests/test_export.py` | 11 | What gets published per act, that only the splits the Worker serves are published and in the order the local queries give, agent-map rows, KAST, aces and flawless rounds, attack and defence, weapons, that ranks are never combined, and that the export loads into the Worker's schema |
+| `tests/test_migrations.py` | 5 | That migration 0001 builds the same tables, columns, keys and `WITHOUT ROWID` as `db.create_tables`, that the four two-column foreign keys survive, that Django's connection enforces foreign keys, and that no model change lacks a migration |
+| `tests/test_web.py` | 17 | That settings refuse to start without a `SECRET_KEY` outside development and read `DEBUG` strictly, that every page sends a signed-out visitor to login, signing in and out, and that the admin turns away anyone not staff |
 | `tests/test_report.py` | 14 | Rounding at display, including that a delta rounding to zero prints without a minus sign, choosing accounts with `--account`, date ranges and bad ones, the starred best map, and the recent matches with their sparkline |
 
-The tests need no database and no API key. The config tests read fixtures committed to the repository, and the database tests build their own in-memory data base from the real schema, so that no cross-test contamination can happen.
+The tests need no database and no API key. Django's tests build their database from the migrations, in memory. The config tests read fixtures committed to the repository, and the database tests build their own in-memory data base from the real schema, so that no cross-test contamination can happen.
 
 ---
 
@@ -404,6 +430,17 @@ Matches do leave the window eventually, so each raw response is still archived a
 | `stats.py` | turns the stored sums into rates |
 | `report.py` | prints the stats in a terminal |
 | `export_d1.py` | writes the aggregates out as SQL for the deployed API |
+
+**The Django site:**
+
+| | |
+|---|---|
+| `manage.py` | Django's entry point |
+| `valstats/` | settings, read from the environment, and the URLs |
+| `users/` | the custom `User` model |
+| `matches/` | the match tables, created by hand-written SQL in its migration 0001 |
+| `dashboard/` | the private dashboard |
+| `templates/` | the base page and the login page |
 
 **Everything else:**
 
