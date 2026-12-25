@@ -275,7 +275,7 @@ curl -s https://valstats-api.ixng.workers.dev/stats/combined | grep -E 'season|m
 
 ## Tests and CI
 
-252 tests, run by GitHub Actions on every push and every pull request along with
+251 tests, run by GitHub Actions on every push and every pull request along with
 `ruff` and `black --check`.
 
 ```bash
@@ -290,7 +290,7 @@ pytest -v
 | `tests/test_stats.py` | 16 | The formulas, per match, per side and per weapon, against figures worked out by hand, that no rounding happens, the zero-denominator cases, and how an agent's best map is chosen |
 | `tests/test_rebuild.py` | 10 | That the archive reproduces the database, fills a new column, gives agents their roles, carries each account's sync point, and that a changed value is caught; that rebuilding a whole file keeps Django's tables, replays into emptied tables and never writes to the old file |
 | `tests/test_export.py` | 11 | What gets published per act, that only the splits the Worker serves are published and in the order the local queries give, agent-map rows, KAST, aces and flawless rounds, attack and defence, weapons, that ranks are never combined, and that the export loads into the Worker's schema |
-| `tests/test_migrations.py` | 4 | That the migrations create every match table, that the four two-column foreign keys survive, that the three large tables stay `WITHOUT ROWID`, and that no model change lacks a migration |
+| `tests/test_migrations.py` | 3 | That the migrations create every match table, that the four two-column foreign keys survive, and that no model change lacks a migration |
 | `tests/test_commands.py` | 6 | That every script has a `manage.py` command, that one runs and a failed run exits non-zero, and that the commands refuse a database with unapplied migrations, except `rebuild` |
 | `tests/test_web.py` | 41 | That settings refuse to start without a `SECRET_KEY` outside development and read `DEBUG` strictly, that every page sends a signed-out visitor to login and opens for a signed-in one, signing in and out, and that the admin turns away anyone not staff |
 | `tests/test_dashboard.py` | 27 | The figures on each rendered page, read out of the HTML and checked against ones worked out by hand: the overview and the counting rule, ticking accounts, one account's own page, rank and level, the latest act by default, date ranges, bad filters explained, every split, the best map, which trends get a chart and that its values are the table's, the match list and how many it shows, htmx getting only the swapped block and the shortest URL, and the status page |

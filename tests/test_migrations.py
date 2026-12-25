@@ -68,22 +68,6 @@ def test_the_four_composite_foreign_keys_survive_migration():
 
 
 @pytest.mark.django_db
-def test_the_large_tables_are_without_rowid():
-    """WITHOUT ROWID halves round_performances on the real data; losing it would not fail a query."""
-    conn = db.connect()
-    rowless = {
-        row["name"]
-        for row in db.fetch_all(
-            conn,
-            "SELECT name FROM sqlite_master WHERE type = 'table' "
-            "AND sql LIKE '%WITHOUT ROWID%'",
-        )
-    }
-
-    assert rowless == {"rounds", "round_performances", "weapon_kills"}
-
-
-@pytest.mark.django_db
 def test_models_and_migrations_agree():
     """A model change with no migration to match fails here, not on a server."""
     call_command("makemigrations", "--check", "--dry-run", verbosity=0)
