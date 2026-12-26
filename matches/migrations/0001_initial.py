@@ -25,7 +25,7 @@ rebuild migrates a copy, fills the column for every archived match, and checks
 the rest against the database before swapping it in.
 
 An existing valstats.db already has these tables, so it is marked as migrated
-rather than run: python manage.py migrate matches 0001 --fake (README, Setup).
+rather than run: python manage.py migrate matches 0001 --fake.
 """
 
 from django.db import migrations

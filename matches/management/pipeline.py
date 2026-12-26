@@ -29,7 +29,7 @@ class PipelineCommand(BaseCommand):
             apps = sorted({migration.app_label for migration, _ in plan})
             raise CommandError(
                 f"the database has unapplied migrations for {', '.join(apps)}; "
-                "run python manage.py migrate first (README, The Django site)"
+                "run python manage.py migrate first (README, Set it up)"
             )
 
     @staticmethod
