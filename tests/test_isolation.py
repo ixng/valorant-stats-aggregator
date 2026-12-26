@@ -19,7 +19,7 @@ def test_a_database_test_run_alone_never_opens_the_configured_database():
     Using the test database works, because Django creates it. Opening the
     configured one fails, because it does not exist.
     """
-        # The main run's server, with a database name that does not exist on it.
+    # The main run's server, with a database name that does not exist on it.
     server = os.environ["DATABASE_URL"].rsplit("/", 1)[0]
     result = subprocess.run(
         [

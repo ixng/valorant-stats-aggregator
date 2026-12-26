@@ -253,6 +253,16 @@ It copies the database to `valstats.rebuilt.db`, migrates the copy, empties the 
 
 A schema change is a new migration in `matches/migrations`. When it adds a column the archive can fill, run `rebuild` instead of `migrate`: the migration then runs on the copy, the column is filled from the archive, and the old file, which lacks the column, is the one compared against.
 
+### Load an SQLite file into PostgreSQL
+
+```bash
+python manage.py load_sqlite valstats.db
+```
+
+Fills an empty PostgreSQL database by replaying the file's archived responses, the way `rebuild` does. It opens the file read-only and loads everything in one transaction, so a run that fails leaves nothing behind. Logins and the ingest history do not come across; make the login again with `createsuperuser`.
+
+`rebuild` itself still works only on SQLite files, and refuses on PostgreSQL.
+
 ### Publish the aggregates
 
 ```bash
@@ -275,7 +285,7 @@ curl -s https://valstats-api.ixng.workers.dev/stats/combined | grep -E 'season|m
 
 ## Tests and CI
 
-250 tests, run by GitHub Actions on every push and every pull request along with
+255 tests, run by GitHub Actions on every push and every pull request along with
 `ruff` and `black --check`.
 
 ```bash
@@ -288,7 +298,7 @@ pytest -v
 | `tests/test_db.py` | 64 | The per-match counting rule, choosing any subset of accounts, enemy-only damage, attack and defence, kills with a weapon against rounds carrying it, roles and which agents lack one, the queue and act filters, date ranges at their edges and every query honouring them, the month and act trends, agents by map, the match-by-match series, rank and peak rank, idempotency, the split allowlist, foreign key enforcement |
 | `tests/test_ingest.py` | 41 | First bloods, and the round analysis: KAST and the trade window, enemy-only kills and damage, aces, flawless rounds, surrendered rounds, which side attacked, and how a weapon is named; where paging stops, including past a page of games shared with another account, that a run that gives up or hits the page cap records nothing, fetching single matches by id or Tracker.gg link, that every run exports while only `--publish` loads it, and never after a failed account, and that each run is recorded for the status page, including one stopped by a rejected key |
 | `tests/test_stats.py` | 16 | The formulas, per match, per side and per weapon, against figures worked out by hand, that no rounding happens, the zero-denominator cases, and how an agent's best map is chosen |
-| `tests/test_rebuild.py` | 10 | That the archive reproduces the database, fills a new column, gives agents their roles, carries each account's sync point, and that a changed value is caught; that rebuilding a whole file keeps Django's tables, replays into emptied tables and never writes to the old file |
+| `tests/test_rebuild.py` | 15 | That the archive reproduces the database, fills a new column, gives agents their roles, carries each account's sync point, and that a changed value is caught; that rebuilding a whole file keeps Django's tables, replays into emptied tables and never writes to the old file; that `load_sqlite` fills PostgreSQL from a file, leaves nothing behind if it fails partway, and refuses a missing file, a database that already has matches, or one that is not PostgreSQL |
 | `tests/test_export.py` | 11 | What gets published per act, that only the splits the Worker serves are published and in the order the local queries give, agent-map rows, KAST, aces and flawless rounds, attack and defence, weapons, that ranks are never combined, and that the export loads into the Worker's schema |
 | `tests/test_migrations.py` | 3 | That the migrations create every match table, that the four two-column foreign keys survive, and that no model change lacks a migration |
 | `tests/test_commands.py` | 6 | That every script has a `manage.py` command, that one runs and a failed run exits non-zero, and that the commands refuse a database with unapplied migrations, except `rebuild` |
