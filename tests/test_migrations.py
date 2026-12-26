@@ -28,13 +28,7 @@ MATCH_TABLES = (
 
 @pytest.mark.django_db
 def test_the_migrations_create_every_match_table():
-    conn = db.connect()
-    stored = {
-        row["name"]
-        for row in db.fetch_all(
-            conn, "SELECT name FROM sqlite_master WHERE type = 'table'"
-        )
-    }
+    stored = set(db.connect().introspection.table_names())
 
     assert set(MATCH_TABLES) <= stored
 
@@ -43,21 +37,19 @@ def test_the_migrations_create_every_match_table():
 def test_the_four_composite_foreign_keys_survive_migration():
     """The reason the tables are SQL rather than models, checked directly.
 
-    foreign_key_list gives one row per column, so a key over two columns is two
-    rows sharing an id.
+    pg_constraint has one row per key, and conkey lists the key's columns.
     """
     conn = db.connect()
-    composite = set()
-    for table in MATCH_TABLES:
-        columns_per_key = {}
-        for key in db.fetch_all(conn, f"PRAGMA foreign_key_list({table})"):
-            columns_per_key.setdefault((key["id"], key["table"]), 0)
-            columns_per_key[(key["id"], key["table"])] += 1
-        composite |= {
-            (table, parent)
-            for (_, parent), columns in columns_per_key.items()
-            if columns == 2
-        }
+    composite = {
+        (row["child"], row["parent"])
+        for row in db.fetch_all(
+            conn,
+            "SELECT conrelid::regclass::text AS child, "
+            "confrelid::regclass::text AS parent "
+            "FROM pg_constraint "
+            "WHERE contype = 'f' AND array_length(conkey, 1) = 2",
+        )
+    }
 
     assert composite == {
         ("performances", "teams"),

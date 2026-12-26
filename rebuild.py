@@ -68,11 +68,15 @@ DESCRIPTION = "Rebuild the database from its own archive of raw responses."
 def database(alias, name):
     """Make a second database available as alias for the length of the block.
 
-    name is a file path, or an SQLite URI such as file:...?mode=ro. Every
-    other setting is the default database's. Yields the connection, and
-    closes and forgets it afterwards.
+    name is a file path, or an SQLite URI such as file:...?mode=ro. The engine
+    is always SQLite; every other setting is the default database's. Yields the
+    connection, and closes and forgets it afterwards.
     """
-    connections.settings[alias] = {**connections.settings["default"], "NAME": str(name)}
+    connections.settings[alias] = {
+        **connections.settings["default"],
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": str(name),
+    }
     try:
         yield db.connect(alias)
     finally:

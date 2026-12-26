@@ -275,7 +275,7 @@ curl -s https://valstats-api.ixng.workers.dev/stats/combined | grep -E 'season|m
 
 ## Tests and CI
 
-251 tests, run by GitHub Actions on every push and every pull request along with
+250 tests, run by GitHub Actions on every push and every pull request along with
 `ruff` and `black --check`.
 
 ```bash
@@ -285,7 +285,7 @@ pytest -v
 | File | Tests | What it covers |
 |---|---|---|
 | `tests/test_config.py` | 16 | Every way a config file can be malformed, a misspelt role, and that the real weapons and agents files load |
-| `tests/test_db.py` | 65 | The per-match counting rule, choosing any subset of accounts, enemy-only damage, attack and defence, kills with a weapon against rounds carrying it, roles and which agents lack one, the queue and act filters, date ranges at their edges and every query honouring them, the month and act trends, agents by map, the match-by-match series, rank and peak rank, idempotency, the split allowlist, the foreign key pragma |
+| `tests/test_db.py` | 64 | The per-match counting rule, choosing any subset of accounts, enemy-only damage, attack and defence, kills with a weapon against rounds carrying it, roles and which agents lack one, the queue and act filters, date ranges at their edges and every query honouring them, the month and act trends, agents by map, the match-by-match series, rank and peak rank, idempotency, the split allowlist, foreign key enforcement |
 | `tests/test_ingest.py` | 41 | First bloods, and the round analysis: KAST and the trade window, enemy-only kills and damage, aces, flawless rounds, surrendered rounds, which side attacked, and how a weapon is named; where paging stops, including past a page of games shared with another account, that a run that gives up or hits the page cap records nothing, fetching single matches by id or Tracker.gg link, that every run exports while only `--publish` loads it, and never after a failed account, and that each run is recorded for the status page, including one stopped by a rejected key |
 | `tests/test_stats.py` | 16 | The formulas, per match, per side and per weapon, against figures worked out by hand, that no rounding happens, the zero-denominator cases, and how an agent's best map is chosen |
 | `tests/test_rebuild.py` | 10 | That the archive reproduces the database, fills a new column, gives agents their roles, carries each account's sync point, and that a changed value is caught; that rebuilding a whole file keeps Django's tables, replays into emptied tables and never writes to the old file |
@@ -297,7 +297,7 @@ pytest -v
 | `tests/test_isolation.py` | 1 | That a database test run on its own, in a fresh pytest, never opens the configured database file |
 | `tests/test_report.py` | 14 | Rounding at display, including that a delta rounding to zero prints without a minus sign, choosing accounts with `--account`, date ranges and bad ones, the starred best map, and the recent matches with their sparkline |
 
-The tests need no database and no API key. The config tests read fixtures committed to the repository. Every database test runs against a database built from the migrations once per run, in memory, inside a transaction rolled back when the test ends, so no test can contaminate another. The rebuild tests use migrated files in a temporary folder, reached as second databases the way `rebuild` reaches its own.
+The tests need a running PostgreSQL and no API key. The config tests read fixtures committed to the repository. Every database test runs against a database built from the migrations once per run, inside a transaction rolled back when the test ends, so no test can contaminate another. The rebuild tests use migrated files in a temporary folder, reached as second databases the way `rebuild` reaches its own.
 
 ---
 

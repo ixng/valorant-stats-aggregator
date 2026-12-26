@@ -1,7 +1,7 @@
 """Tests for the schema, the writes and the aggregation queries.
 
-Every test gets its own in-memory database built from the real schema, so
-nothing here depends on valstats.db existing and no test can contaminate
+Every test runs in a transaction on a test database built from the real
+schema, so nothing here depends on real data and no test can contaminate
 another.
 """
 
@@ -854,30 +854,8 @@ def test_split_stats_rejects_an_unknown_split(conn):
         db.split_stats(conn, "agents")
 
 
-def test_refreshing_statistics_records_counts_and_changes_no_data(conn):
-    """ANALYZE writes sqlite_stat1 for the planner; the figures must not move."""
-    add_match(conn, "match-shared", [(ME, {}), (MATE, {})])
-    before = dict(db.headline_stats(conn))
-
-    db.refresh_statistics(conn)
-    db.refresh_statistics(conn)
-
-    counts = {
-        row["tbl"]: row["stat"]
-        for row in db.fetch_all(conn, "SELECT tbl, stat FROM sqlite_stat1")
-    }
-    assert counts["performances"].split()[0] == "2"
-    assert dict(db.headline_stats(conn)) == before
-
-
 def test_foreign_keys_are_enforced(conn):
-    """Django turns on PRAGMA foreign_keys for every SQLite connection it opens.
-
-    SQLite ignores foreign keys by default, and the setting does not live in
-    the file, so a connection without the pragma would accept a match pointing
-    at a map that does not exist. Every query now goes through Django's
-    connection, so this catches the pragma going missing from it.
-    """
+    """A match pointing at a map that does not exist is refused."""
     orphan = {
         "match_id": "match-orphan",
         "map_id": "map-haven",
@@ -886,5 +864,5 @@ def test_foreign_keys_are_enforced(conn):
         "season": "e11a5",
     }
 
-    with pytest.raises(IntegrityError, match="FOREIGN KEY constraint failed"):
+    with pytest.raises(IntegrityError, match="violates foreign key constraint"):
         db.insert_match(conn, orphan)
