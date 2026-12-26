@@ -19,6 +19,8 @@ def test_a_database_test_run_alone_never_opens_the_configured_database():
     Using the test database works, because Django creates it. Opening the
     configured one fails, because it does not exist.
     """
+        # The main run's server, with a database name that does not exist on it.
+    server = os.environ["DATABASE_URL"].rsplit("/", 1)[0]
     result = subprocess.run(
         [
             sys.executable,
@@ -30,7 +32,7 @@ def test_a_database_test_run_alone_never_opens_the_configured_database():
             "tests/test_db.py::test_shared_match_counts_once_for_the_combined_view",
         ],
         cwd=config.ROOT,
-        env={**os.environ, "DATABASE_URL": "postgres:///valstats_missing"},
+        env={**os.environ, "DATABASE_URL": f"{server}/valstats_missing"},
         capture_output=True,
         text=True,
         check=False,
