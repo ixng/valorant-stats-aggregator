@@ -14,6 +14,11 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      # Django refuses to start without a SECRET_KEY unless DEBUG is on. This
+      # one signs nothing that leaves the run, so it is not a secret, and
+      # leaving DEBUG off tests the settings a server would use.
+      SECRET_KEY: ci-only-not-a-secret
     steps:
       - uses: actions/checkout@v4
 

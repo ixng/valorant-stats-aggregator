@@ -511,7 +511,8 @@ def performance_rows(match):
 
 
 def save_match(conn, match):
-    with conn:
+    """Store one match across every table, in one transaction, parents first."""
+    with db.atomic(conn):
         db.insert_map(conn, map_row(match))
         db.insert_queue(conn, queue_row(match))
         db.insert_agents(conn, agent_rows(match))
@@ -816,11 +817,11 @@ def match_id(text):
     return str(uuid.UUID(found[0]))
 
 
-def parse_args(argv=None):
-    """Read the command line. Returns the parsed arguments."""
-    parser = argparse.ArgumentParser(
-        description="Fetch Valorant matches for every configured account and store them."
-    )
+DESCRIPTION = "Fetch Valorant matches for every configured account and store them."
+
+
+def add_arguments(parser):
+    """Add ingest's options to parser, for manage.py ingest and for parse_args."""
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--full",
@@ -841,10 +842,21 @@ def parse_args(argv=None):
         help="after writing the export, load it into the published D1 database; "
         "skipped if any account failed",
     )
+
+
+def parse_args(argv=None):
+    """Read a command line. Returns the parsed arguments."""
+    parser = argparse.ArgumentParser(description=DESCRIPTION)
+    add_arguments(parser)
     return parser.parse_args(argv)
 
 
 def main(argv=None):
+    """Parse argv and run. Returns the exit status run returns."""
+    return run(parse_args(argv))
+
+
+def run(args):
     """Resolve and ingest every account in the config.
 
     Reports fetched, new and unavailable counts per account, keeps going when one
@@ -853,70 +865,57 @@ def main(argv=None):
     could not be stored. Either way it then writes the D1 export, and with
     --publish loads it, returning 1 if either step did not happen.
     """
-    args = parse_args(argv)
-
     api_key = config.load_api_key()
     accounts = config.load_accounts(config.CONFIG_PATH)
-    conn = db.connect(config.DB_PATH)
+    conn = db.connect()
     failures = 0
     total_matches = 0
-    try:
-        db.create_tables(conn)
-        db.prefill_maps(conn, config.load_maps(config.MAP_PATH))
-        agents = config.load_agents(config.AGENT_PATH)
+    db.prefill_maps(conn, config.load_maps(config.MAP_PATH))
+    agents = config.load_agents(config.AGENT_PATH)
 
-        if args.match:
-            try:
-                failures = ingest_matches(conn, args.match, api_key)
-            except api.InvalidApiKey as e:
-                print(f" ERROR: {e}", file=sys.stderr)
-                sys.exit(1)
-            accounts = []
+    if args.match:
+        try:
+            failures = ingest_matches(conn, args.match, api_key)
+        except api.InvalidApiKey as e:
+            print(f" ERROR: {e}", file=sys.stderr)
+            sys.exit(1)
+        accounts = []
 
-        for name, tag in accounts:
-            label = f"{name}#{tag}"
-            try:
-                puuid = resolve.resolve_account(conn, name, tag, api_key)
-                before = conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
-                fetched, skipped = ingest_account(
-                    conn, puuid, api_key, label, full=args.full
-                )
-                after = conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
-                summary = f"{label}: {fetched} matches fetched, {after - before} new"
-                if skipped:
-                    summary += f", {skipped} unavailable"
-                print(summary)
-                total_matches += after - before
-
-            except (api.AccountNotFound, api.RequestFailed) as e:
-                print(f" ERROR: {name}#{tag}: {e}", file=sys.stderr)
-                failures += 1
-            except api.InvalidApiKey as e:
-                print(f" ERROR: {e}", file=sys.stderr)
-                sys.exit(1)
-
-        if not args.match:
-            mode = "full sweep" if args.full else "stopping at stored matches"
-            print(
-                f"{total_matches} new matches across {len(accounts)} accounts ({mode})"
+    for name, tag in accounts:
+        label = f"{name}#{tag}"
+        try:
+            puuid = resolve.resolve_account(conn, name, tag, api_key)
+            before = db.fetch_value(conn, "SELECT COUNT(*) FROM matches")
+            fetched, skipped = ingest_account(
+                conn, puuid, api_key, label, full=args.full
             )
-        db.set_agent_roles(conn, agents)
-        db.refresh_statistics(conn)
-        for agent in db.agents_without_role(conn):
-            print(
-                f"{agent} has no role in {config.AGENT_PATH.name}, "
-                "so --split role counts their matches as Unknown",
-                file=sys.stderr,
-            )
+            after = db.fetch_value(conn, "SELECT COUNT(*) FROM matches")
+            summary = f"{label}: {fetched} matches fetched, {after - before} new"
+            if skipped:
+                summary += f", {skipped} unavailable"
+            print(summary)
+            total_matches += after - before
 
-    finally:
-        conn.close()
+        except (api.AccountNotFound, api.RequestFailed) as e:
+            print(f" ERROR: {name}#{tag}: {e}", file=sys.stderr)
+            failures += 1
+        except api.InvalidApiKey as e:
+            print(f" ERROR: {e}", file=sys.stderr)
+            sys.exit(1)
+
+    if not args.match:
+        mode = "full sweep" if args.full else "stopping at stored matches"
+        print(f"{total_matches} new matches across {len(accounts)} accounts ({mode})")
+    db.set_agent_roles(conn, agents)
+    db.refresh_statistics(conn)
+    for agent in db.agents_without_role(conn):
+        print(
+            f"{agent} has no role in {config.AGENT_PATH.name}, "
+            "so --split role counts their matches as Unknown",
+            file=sys.stderr,
+        )
 
     exported = export_and_publish(args.publish, failures)
     if failures > 0 or not exported:
         return 1
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

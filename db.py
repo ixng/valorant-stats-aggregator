@@ -1,17 +1,75 @@
-import sqlite3
 from datetime import date, datetime, timezone
+
+from django.db import connections, transaction
 
 # ----------------------------------------------------------------------------
 # Connection
+#
+# Every query goes through Django's connection, so the pipeline, the commands,
+# the dashboard and the tests share one, and a second database is only a
+# second alias (rebuild uses one). The schema is the migrations' job, in
+# matches/migrations, not this module's.
+#
+# Placeholders are %(name)s, which Django translates for SQLite and which
+# PostgreSQL reads as it is. A literal % in a statement that takes parameters
+# has to be written %%.
 # ----------------------------------------------------------------------------
 
 
-def connect(path):
-    """Opens the database at path, creating the file if it does not exist, and returns the connection"""
-    conn = sqlite3.connect(path)
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.row_factory = sqlite3.Row
-    return conn
+def connect(alias="default"):
+    """Return Django's connection to the database configured under alias.
+
+    Django opens it on first use and keeps it for the process, so there is
+    nothing to close.
+    """
+    return connections[alias]
+
+
+def atomic(conn):
+    """A transaction on conn: everything inside is committed together or not at all.
+
+    Outside one, Django commits every statement as it runs.
+    """
+    return transaction.atomic(using=conn.alias)
+
+
+def fetch_all(conn, sql, params=None):
+    """Run a query and return every row as a dict keyed by column name."""
+    with conn.cursor() as cursor:
+        cursor.execute(sql, params)
+        names = [column[0] for column in cursor.description]
+        return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
+
+
+def fetch_one(conn, sql, params=None):
+    """Run a query and return its first row as a dict, or None if it has none."""
+    with conn.cursor() as cursor:
+        cursor.execute(sql, params)
+        row = cursor.fetchone()
+        if row is None:
+            return None
+        names = [column[0] for column in cursor.description]
+        return dict(zip(names, row, strict=True))
+
+
+def fetch_value(conn, sql, params=None):
+    """Run a query and return the first column of its first row, or None."""
+    row = fetch_one(conn, sql, params)
+    return None if row is None else next(iter(row.values()))
+
+
+def execute(conn, sql, params=None):
+    """Run one statement that returns no rows."""
+    with conn.cursor() as cursor:
+        cursor.execute(sql, params)
+
+
+def execute_many(conn, sql, rows):
+    """Run one statement once per row of parameters. Does nothing for no rows."""
+    rows = list(rows)
+    if rows:
+        with conn.cursor() as cursor:
+            cursor.executemany(sql, rows)
 
 
 def refresh_statistics(conn):
@@ -23,251 +81,11 @@ def refresh_statistics(conn):
     data is touched. They are a snapshot, so this runs after every write that
     changes table sizes much: the end of ingestion and of a rebuild.
 
-    SQLite only. PostgreSQL keeps its statistics up to date by itself, so this
-    goes when 2.6 moves the database.
+    SQLite only. PostgreSQL keeps its statistics up to date by itself, so on
+    any other database this does nothing.
     """
-    conn.execute("ANALYZE")
-    conn.commit()
-
-
-# ----------------------------------------------------------------------------
-# Schema
-# ----------------------------------------------------------------------------
-
-
-def create_tables(conn):
-    create_accounts_table(conn)
-    create_agents_table(conn)
-    create_maps_table(conn)
-    create_match_archives_table(conn)
-    create_matches_table(conn)
-    create_performances_table(conn)
-    create_queues_table(conn)
-    create_teams_table(conn)
-    create_tiers_table(conn)
-    create_rounds_table(conn)
-    create_round_performances_table(conn)
-    create_weapon_kills_table(conn)
-
-
-def create_accounts_table(conn):
-    """Creates an account table only if it doesn't exist already
-
-    synced_through is the start time of the newest match this account's own
-    match history returned, on the last ingest run that finished for it, as
-    the API sends it. ingest.ingest_account stops paging once it is back past
-    it. NULL until a run finishes, which makes the next run sweep everything.
-    """
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS accounts "
-        "(puuid TEXT NOT NULL PRIMARY KEY, "
-        "name TEXT NOT NULL, "
-        "tag TEXT NOT NULL, "
-        "synced_through TEXT)"
-    )
-    conn.commit()
-
-
-def create_maps_table(conn):
-    """Creates a maps table only if it doesn't exist already"""
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS maps "
-        "(map_id TEXT NOT NULL PRIMARY KEY, "
-        "name TEXT NOT NULL, "
-        "is_standard_map INTEGER NOT NULL)"
-    )
-    conn.commit()
-
-
-def create_agents_table(conn):
-    """Agents, with the role match data never gives: it comes from agents.toml.
-
-    role is NULL for an agent the file does not list yet, and for the
-    placeholder the API sends in some modes.
-    """
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS agents "
-        "(agent_id TEXT NOT NULL PRIMARY KEY, "
-        "name TEXT NOT NULL, "
-        "role TEXT)"
-    )
-    conn.commit()
-
-
-def create_tiers_table(conn):
-    """Competitive ranks. The id orders them, which the name cannot: "Diamond 3" does not sort."""
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS tiers "
-        "(tier_id INTEGER NOT NULL PRIMARY KEY, "
-        "name TEXT NOT NULL)"
-    )
-    conn.commit()
-
-
-def create_queues_table(conn):
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS queues "
-        "(queue_id TEXT NOT NULL PRIMARY KEY, "
-        "mode_type TEXT NOT NULL, "
-        "name TEXT NOT NULL)"
-    )
-    conn.commit()
-
-
-def create_matches_table(conn):
-    """Creates a matches table only if it doesn't exist already"""
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS matches "
-        "(match_id TEXT NOT NULL PRIMARY KEY, "
-        "map_id TEXT NOT NULL REFERENCES maps(map_id), "
-        "queue_id TEXT NOT NULL REFERENCES queues(queue_id), "
-        "started_at TEXT NOT NULL, "
-        "season TEXT NOT NULL)"
-    )
-    conn.commit()
-
-
-def create_match_archives_table(conn):
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS match_archives "
-        "(match_id TEXT NOT NULL REFERENCES matches(match_id), "
-        "raw BLOB NOT NULL, "
-        "PRIMARY KEY (match_id))"
-    )
-    conn.commit()
-
-
-def create_teams_table(conn):
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS teams "
-        "(match_id TEXT NOT NULL REFERENCES matches(match_id),"
-        "team_id TEXT NOT NULL, "
-        "won INTEGER NOT NULL, "
-        "rounds_won INTEGER NOT NULL, "
-        "rounds_lost INTEGER NOT NULL, "
-        "PRIMARY KEY (match_id,team_id))"
-    )
-    conn.commit()
-
-
-def create_performances_table(conn):
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS performances"
-        "(match_id TEXT NOT NULL REFERENCES matches(match_id),"
-        "puuid TEXT NOT NULL,team_id TEXT NOT NULL,"
-        "agent_id TEXT NOT NULL REFERENCES agents(agent_id),"
-        "score INTEGER NOT NULL,"
-        "kills INTEGER NOT NULL,"
-        "deaths INTEGER NOT NULL,"
-        "assists INTEGER NOT NULL,"
-        "first_bloods INTEGER NOT NULL,"
-        "headshots INTEGER NOT NULL,"
-        "bodyshots INTEGER NOT NULL,"
-        "legshots INTEGER NOT NULL,"
-        "damage_dealt INTEGER NOT NULL,"
-        "damage_received INTEGER NOT NULL,"
-        "damage_enemy INTEGER NOT NULL,"
-        "damage_received_enemy INTEGER NOT NULL,"
-        "kast_rounds INTEGER NOT NULL,"
-        "aces INTEGER NOT NULL,"
-        "flawless_rounds INTEGER NOT NULL,"
-        "account_level INTEGER NOT NULL,"
-        "tier_id INTEGER NOT NULL REFERENCES tiers(tier_id),"
-        "PRIMARY KEY (match_id,puuid),"
-        "FOREIGN KEY (match_id,team_id) REFERENCES teams(match_id,team_id))"
-    )
-    conn.commit()
-
-
-def create_rounds_table(conn):
-    """One row per round played. Surrendered rounds are not stored: see ingest.SURRENDERED.
-
-    attacking_team is NULL where the side could not be worked out, which is
-    every queue not played in halves of twelve.
-    """
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS rounds "
-        "(match_id TEXT NOT NULL REFERENCES matches(match_id), "
-        "round_number INTEGER NOT NULL, "
-        "winning_team TEXT, "
-        "result TEXT, "
-        "ceremony TEXT, "
-        "attacking_team TEXT, "
-        "planted INTEGER NOT NULL, "
-        "plant_site TEXT, "
-        "defused INTEGER NOT NULL, "
-        "PRIMARY KEY (match_id, round_number)) WITHOUT ROWID"
-    )
-    conn.commit()
-
-
-def create_round_performances_table(conn):
-    """One row per player per round played.
-
-    The match-level sums of these columns are also stored on performances, so
-    the headline queries keep one row per appearance and never multiply a
-    match by its rounds. This table is the detail behind them, and what
-    side_stats reads.
-
-    WITHOUT ROWID stores the table as its primary key, so the two long text
-    ids in every row are kept once rather than again in a separate index. On
-    the real data that halves the table, about 10 MB of a 45 MB file. SQLite
-    syntax: PostgreSQL has no rowid, so 2.6 drops the clause.
-    """
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS round_performances "
-        "(match_id TEXT NOT NULL, "
-        "round_number INTEGER NOT NULL, "
-        "puuid TEXT NOT NULL, "
-        "score INTEGER NOT NULL, "
-        "kills INTEGER NOT NULL, "
-        "deaths INTEGER NOT NULL, "
-        "assists INTEGER NOT NULL, "
-        "headshots INTEGER NOT NULL, "
-        "bodyshots INTEGER NOT NULL, "
-        "legshots INTEGER NOT NULL, "
-        "damage_enemy INTEGER NOT NULL, "
-        "damage_received_enemy INTEGER NOT NULL, "
-        "survived INTEGER NOT NULL, "
-        "traded INTEGER NOT NULL, "
-        "kast INTEGER NOT NULL, "
-        "ace INTEGER NOT NULL, "
-        "loadout_value INTEGER, "
-        "weapon TEXT, "
-        "was_afk INTEGER NOT NULL, "
-        "PRIMARY KEY (match_id, round_number, puuid), "
-        "FOREIGN KEY (match_id, round_number) REFERENCES rounds(match_id, round_number), "
-        "FOREIGN KEY (match_id, puuid) REFERENCES performances(match_id, puuid)) "
-        "WITHOUT ROWID"
-    )
-    conn.commit()
-
-
-def create_weapon_kills_table(conn):
-    """Enemy kills per player per match per weapon.
-
-    weapon is a label rather than the API's id, because abilities share their
-    slot's id: every ultimate kill is id "Ultimate", whichever agent's it was.
-    See ingest.weapon_label for how a label is chosen.
-
-    Summed rather than one row per kill event, which would be four times the
-    rows for no question this answers. The kills of a player-match sum to their
-    kills on performances, since both count enemies only.
-
-    WITHOUT ROWID for the same reason as round_performances.
-    """
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS weapon_kills "
-        "(match_id TEXT NOT NULL, "
-        "puuid TEXT NOT NULL, "
-        "weapon TEXT NOT NULL, "
-        "weapon_type TEXT NOT NULL, "
-        "kills INTEGER NOT NULL, "
-        "PRIMARY KEY (match_id, puuid, weapon), "
-        "FOREIGN KEY (match_id, puuid) REFERENCES performances(match_id, puuid)) "
-        "WITHOUT ROWID"
-    )
-    conn.commit()
+    if conn.vendor == "sqlite":
+        execute(conn, "ANALYZE")
 
 
 # ----------------------------------------------------------------------------
@@ -277,47 +95,45 @@ def create_weapon_kills_table(conn):
 
 def find_puuid(conn, name, tag):
     """Return the PUUID for this name and tag, or None if there's no matching row."""
-    cursor = conn.execute(
-        "SELECT puuid FROM accounts WHERE name = :name AND tag = :tag",
+    return fetch_value(
+        conn,
+        "SELECT puuid FROM accounts WHERE name = %(name)s AND tag = %(tag)s",
         {"name": name, "tag": tag},
     )
-    row = cursor.fetchone()
-    return row[0] if row else None
 
 
 def all_accounts(conn):
     """Return every stored account, ordered by name so output is stable."""
-    return conn.execute(
-        "SELECT name, tag, puuid FROM accounts ORDER BY name"
-    ).fetchall()
+    return fetch_all(conn, "SELECT name, tag, puuid FROM accounts ORDER BY name")
 
 
 def save_account(conn, puuid, name, tag):
     """Saves an new account to the accounts database, however if the puuid already exists it only updates the name and tag on that account"""
-    conn.execute(
+    execute(
+        conn,
         "INSERT INTO accounts (puuid, name, tag) "
-        "VALUES (:puuid, :name, :tag) "
-        "ON CONFLICT (puuid) DO UPDATE SET name = :name, tag = :tag",
+        "VALUES (%(puuid)s, %(name)s, %(tag)s) "
+        "ON CONFLICT (puuid) DO UPDATE SET name = %(name)s, tag = %(tag)s",
         {"puuid": puuid, "name": name, "tag": tag},
     )
-    conn.commit()
 
 
 def synced_through(conn, puuid):
     """Return the account's synced_through time, or None if no run has finished for it."""
-    row = conn.execute(
-        "SELECT synced_through FROM accounts WHERE puuid = :puuid", {"puuid": puuid}
-    ).fetchone()
-    return row["synced_through"] if row else None
+    return fetch_value(
+        conn,
+        "SELECT synced_through FROM accounts WHERE puuid = %(puuid)s",
+        {"puuid": puuid},
+    )
 
 
 def set_synced_through(conn, puuid, started_at):
     """Record how far back this account's own history is known to be stored."""
-    conn.execute(
-        "UPDATE accounts SET synced_through = :started_at WHERE puuid = :puuid",
+    execute(
+        conn,
+        "UPDATE accounts SET synced_through = %(started_at)s WHERE puuid = %(puuid)s",
         {"puuid": puuid, "started_at": started_at},
     )
-    conn.commit()
 
 
 # ----------------------------------------------------------------------------
@@ -326,16 +142,17 @@ def set_synced_through(conn, puuid, started_at):
 
 
 def prefill_map(conn, map_id, name):
-    conn.execute(
+    execute(
+        conn,
         "INSERT INTO maps (map_id,name,is_standard_map) "
-        "VALUES (:map_id, :name, 1) "
+        "VALUES (%(map_id)s, %(name)s, 1) "
         "ON CONFLICT (map_id) DO UPDATE SET is_standard_map = 1 ",
         {"map_id": map_id, "name": name},
     )
 
 
 def prefill_maps(conn, maps):
-    with conn:
+    with atomic(conn):
         for map_id, name in maps:
             prefill_map(conn, map_id, name)
 
@@ -355,9 +172,10 @@ def set_agent_roles(conn, agents):
     one the API gave, and insert_agents never sets a role, so a match stored
     later cannot clear one.
     """
-    with conn:
-        conn.executemany(
-            "UPDATE agents SET role = :role WHERE agent_id = :agent_id",
+    with atomic(conn):
+        execute_many(
+            conn,
+            "UPDATE agents SET role = %(role)s WHERE agent_id = %(agent_id)s",
             [{"agent_id": agent_id, "role": role} for agent_id, _, role in agents],
         )
 
@@ -368,16 +186,17 @@ def agents_without_role(conn, queue_id="competitive"):
     What ingest.py warns about: an agent released since agents.toml was last
     updated, whose matches --split role can only file under Unknown.
     """
-    cursor = conn.execute(
+    rows = fetch_all(
+        conn,
         "SELECT DISTINCT agents.name FROM agents "
         "JOIN performances p ON p.agent_id = agents.agent_id "
         "JOIN accounts a ON a.puuid = p.puuid "
         "JOIN matches m ON m.match_id = p.match_id "
-        "WHERE agents.role IS NULL AND m.queue_id = :queue_id "
+        "WHERE agents.role IS NULL AND m.queue_id = %(queue_id)s "
         "ORDER BY agents.name",
         {"queue_id": queue_id},
     )
-    return [row[0] for row in cursor]
+    return [row["name"] for row in rows]
 
 
 # ----------------------------------------------------------------------------
@@ -386,36 +205,40 @@ def agents_without_role(conn, queue_id="competitive"):
 
 
 def insert_map(conn, row):
-    conn.execute(
+    execute(
+        conn,
         "INSERT INTO maps (map_id,name, is_standard_map) "
-        "VALUES (:map_id, :name, :is_standard_map) "
+        "VALUES (%(map_id)s, %(name)s, %(is_standard_map)s) "
         "ON CONFLICT (map_id) DO NOTHING",
         row,
     )
 
 
 def insert_queue(conn, row):
-    conn.execute(
+    execute(
+        conn,
         "INSERT INTO queues (queue_id ,mode_type, name) "
-        "VALUES (:queue_id, :mode_type, :name) "
+        "VALUES (%(queue_id)s, %(mode_type)s, %(name)s) "
         "ON CONFLICT (queue_id) DO NOTHING",
         row,
     )
 
 
 def insert_agents(conn, rows):
-    conn.executemany(
+    execute_many(
+        conn,
         "INSERT INTO agents (agent_id, name) "
-        "VALUES (:agent_id, :name) "
+        "VALUES (%(agent_id)s, %(name)s) "
         "ON CONFLICT (agent_id) DO NOTHING ",
         rows,
     )
 
 
 def insert_tiers(conn, rows):
-    conn.executemany(
+    execute_many(
+        conn,
         "INSERT INTO tiers (tier_id, name) "
-        "VALUES (:tier_id, :name) "
+        "VALUES (%(tier_id)s, %(name)s) "
         "ON CONFLICT (tier_id) DO NOTHING",
         rows,
     )
@@ -423,27 +246,30 @@ def insert_tiers(conn, rows):
 
 def insert_match(conn, row):
     """Insert one match. Does nothing if it is already stored, since a finished match never changes."""
-    conn.execute(
+    execute(
+        conn,
         "INSERT INTO matches (match_id, map_id, queue_id, started_at, season) "
-        "VALUES (:match_id, :map_id, :queue_id, :started_at, :season) "
+        "VALUES (%(match_id)s, %(map_id)s, %(queue_id)s, %(started_at)s, %(season)s) "
         "ON CONFLICT (match_id) DO NOTHING ",
         row,
     )
 
 
 def insert_match_archive(conn, row):
-    conn.execute(
+    execute(
+        conn,
         "INSERT INTO match_archives (match_id,raw)"
-        "VALUES (:match_id, :raw)"
+        "VALUES (%(match_id)s, %(raw)s)"
         "ON CONFLICT (match_id) DO NOTHING",
         row,
     )
 
 
 def insert_teams(conn, rows):
-    conn.executemany(
+    execute_many(
+        conn,
         "INSERT INTO teams (match_id, team_id, rounds_won, rounds_lost, won) "
-        "VALUES (:match_id, :team_id, :rounds_won, :rounds_lost, :won) "
+        "VALUES (%(match_id)s, %(team_id)s, %(rounds_won)s, %(rounds_lost)s, %(won)s) "
         "ON CONFLICT (match_id,team_id) DO NOTHING",
         rows,
     )
@@ -451,9 +277,10 @@ def insert_teams(conn, rows):
 
 def insert_performances(conn, rows):
     """Insert the player rows for one match. Skips any already stored."""
-    conn.executemany(
+    execute_many(
+        conn,
         "INSERT INTO performances (match_id, puuid, team_id, agent_id, score, kills, deaths, assists, first_bloods, headshots, bodyshots, legshots, damage_dealt, damage_received, damage_enemy, damage_received_enemy, kast_rounds, aces, flawless_rounds, account_level, tier_id) "
-        "VALUES (:match_id, :puuid, :team_id, :agent_id, :score, :kills, :deaths, :assists, :first_bloods, :headshots, :bodyshots, :legshots, :damage_dealt, :damage_received, :damage_enemy, :damage_received_enemy, :kast_rounds, :aces, :flawless_rounds, :account_level, :tier_id) "
+        "VALUES (%(match_id)s, %(puuid)s, %(team_id)s, %(agent_id)s, %(score)s, %(kills)s, %(deaths)s, %(assists)s, %(first_bloods)s, %(headshots)s, %(bodyshots)s, %(legshots)s, %(damage_dealt)s, %(damage_received)s, %(damage_enemy)s, %(damage_received_enemy)s, %(kast_rounds)s, %(aces)s, %(flawless_rounds)s, %(account_level)s, %(tier_id)s) "
         "ON CONFLICT (match_id, puuid) DO NOTHING ",
         rows,
     )
@@ -499,8 +326,9 @@ WEAPON_KILL_COLUMNS = ("match_id", "puuid", "weapon", "weapon_type", "kills")
 def _insert_all(conn, table, columns, keys, rows):
     """INSERT with ON CONFLICT DO NOTHING, built from a fixed column list."""
     names = ", ".join(columns)
-    values = ", ".join(f":{column}" for column in columns)
-    conn.executemany(
+    values = ", ".join(f"%({column})s" for column in columns)
+    execute_many(
+        conn,
         f"INSERT INTO {table} ({names}) VALUES ({values}) "
         f"ON CONFLICT ({', '.join(keys)}) DO NOTHING",
         rows,
@@ -535,11 +363,12 @@ def known_match_ids(conn, match_ids):
     if not match_ids:
         return set()
 
-    placeholders = ",".join("?" * len(match_ids))
-    cursor = conn.execute(
-        f"SELECT match_id FROM matches WHERE match_id IN ({placeholders})", match_ids
+    params = {f"id_{position}": match_id for position, match_id in enumerate(match_ids)}
+    placeholders = ", ".join(f"%({name})s" for name in params)
+    rows = fetch_all(
+        conn, f"SELECT match_id FROM matches WHERE match_id IN ({placeholders})", params
     )
-    return {row[0] for row in cursor}
+    return {row["match_id"] for row in rows}
 
 
 def account_filter(puuids, column="p.puuid"):
@@ -551,9 +380,9 @@ def account_filter(puuids, column="p.puuid"):
     show the whole history.
 
     One named placeholder per PUUID, so the values still go through execute as
-    parameters and only generated names reach the SQL text. Named rather than
-    qmark because the queries already bind :queue_id and :season, and mixing
-    the two styles in one statement raises from Python 3.14.
+    parameters and only generated names reach the SQL text. Named, because the
+    queries already bind %(queue_id)s and %(season)s, and one statement cannot
+    mix named and positional placeholders.
 
     A bare string is refused: it iterates by character, so one PUUID in place
     of a list would build a 36-way IN of single characters and match nothing.
@@ -569,7 +398,7 @@ def account_filter(puuids, column="p.puuid"):
     params = {f"puuid_{position}": puuid for position, puuid in enumerate(puuids)}
     if not params:
         return "AND 1 = 0 ", {}
-    placeholders = ", ".join(f":{name}" for name in params)
+    placeholders = ", ".join(f"%({name})s" for name in params)
     return f"AND {column} IN ({placeholders}) ", params
 
 
@@ -613,9 +442,9 @@ def time_bound(value):
 # that includes start and excludes end, so consecutive ranges never share a
 # match. Any of the three can be None, which leaves it out.
 SCOPE = (
-    "AND (:season IS NULL OR m.season = :season) "
-    "AND (:start IS NULL OR m.started_at >= :start) "
-    "AND (:end IS NULL OR m.started_at < :end) "
+    "AND (%(season)s IS NULL OR m.season = %(season)s) "
+    "AND (%(start)s IS NULL OR m.started_at >= %(start)s) "
+    "AND (%(end)s IS NULL OR m.started_at < %(end)s) "
 )
 
 
@@ -658,7 +487,7 @@ FROM_AND_WHERE = (
     "JOIN matches m ON m.match_id = p.match_id "
     "JOIN teams t ON (t.match_id, t.team_id) = (p.match_id, p.team_id) "
     "{join}"
-    "WHERE m.queue_id = :queue_id "
+    "WHERE m.queue_id = %(queue_id)s "
     "{accounts}"
     f"{SCOPE}"
 )
@@ -676,11 +505,11 @@ def headline_stats(
     """
 
     accounts, params = account_filter(puuids)
-    cursor = conn.execute(
+    return fetch_one(
+        conn,
         f"SELECT {TOTALS} {FROM_AND_WHERE.format(join='', accounts=accounts)}",
         {"queue_id": queue_id, **scope(season, start, end), **params},
     )
-    return cursor.fetchone()
 
 
 SPLITS = {
@@ -739,15 +568,14 @@ def split_stats(
     parts = SPLITS[split]
     accounts, params = account_filter(puuids)
 
-    cursor = conn.execute(
+    return fetch_all(
+        conn,
         f"SELECT {parts['label']} AS split_value, {TOTALS} "
         f"{FROM_AND_WHERE.format(join=parts['join'], accounts=accounts)}"
         f"GROUP BY {parts['group']} "
         f"ORDER BY {parts.get('order', SPLIT_ORDER)}, split_value ",
         {"queue_id": queue_id, **scope(season, start, end), **params},
     )
-
-    return cursor.fetchall()
 
 
 def seasons(conn, queue_id="competitive"):
@@ -756,15 +584,15 @@ def seasons(conn, queue_id="competitive"):
     Act codes look like "e11a5", which does not sort as text ("e9" > "e11"), so
     the order comes from the matches themselves.
     """
-    cursor = conn.execute(
+    return fetch_all(
+        conn,
         "SELECT season, COUNT(*) AS matches, "
         "MIN(started_at) AS first_played, MAX(started_at) AS last_played "
         "FROM matches "
-        "WHERE queue_id = :queue_id "
+        "WHERE queue_id = %(queue_id)s "
         "GROUP BY season ORDER BY last_played DESC",
         {"queue_id": queue_id},
     )
-    return cursor.fetchall()
 
 
 def standings(conn, puuids=None, season=None, start=None, end=None):
@@ -794,7 +622,8 @@ def standings(conn, puuids=None, season=None, start=None, end=None):
     # Joined to accounts so the nine untracked players in each match are never
     # ranked, the same join that keeps them out of headline_stats.
     tracked = "JOIN accounts tracked ON tracked.puuid = p.puuid "
-    cursor = conn.execute(
+    return fetch_all(
+        conn,
         "WITH ranked AS ("
         "  SELECT p.puuid, p.tier_id, "
         "  ROW_NUMBER() OVER (PARTITION BY p.puuid "
@@ -830,7 +659,6 @@ def standings(conn, puuids=None, season=None, start=None, end=None):
         "ORDER BY a.name",
         {**scope(season, start, end), **params},
     )
-    return cursor.fetchall()
 
 
 def side_stats(
@@ -844,7 +672,8 @@ def side_stats(
     not be worked out are left out (see ingest.attacking_teams).
     """
     accounts, params = account_filter(puuids)
-    cursor = conn.execute(
+    return fetch_all(
+        conn,
         "SELECT CASE WHEN r.attacking_team = p.team_id "
         "THEN 'attack' ELSE 'defence' END AS side, "
         "COUNT(*) AS rounds, "
@@ -864,14 +693,13 @@ def side_stats(
         "JOIN accounts a ON a.puuid = p.puuid "
         "JOIN matches m ON m.match_id = p.match_id "
         "JOIN rounds r ON (r.match_id, r.round_number) = (rp.match_id, rp.round_number) "
-        "WHERE m.queue_id = :queue_id "
+        "WHERE m.queue_id = %(queue_id)s "
         f"{accounts}"
         f"{SCOPE}"
         "AND r.attacking_team IS NOT NULL "
         "GROUP BY side ORDER BY side",
         {"queue_id": queue_id, **scope(season, start, end), **params},
     )
-    return cursor.fetchall()
 
 
 def weapon_stats(
@@ -892,8 +720,9 @@ def weapon_stats(
     only ever carried, since the economy only records guns.
     """
     accounts, params = account_filter(puuids)
-    where = "WHERE m.queue_id = :queue_id " f"{accounts}" f"{SCOPE}"
-    cursor = conn.execute(
+    where = "WHERE m.queue_id = %(queue_id)s " f"{accounts}" f"{SCOPE}"
+    return fetch_all(
+        conn,
         "WITH killed AS ("
         "  SELECT wk.weapon, MIN(wk.weapon_type) AS weapon_type, "
         "  SUM(wk.kills) AS kills "
@@ -930,7 +759,6 @@ def weapon_stats(
         "ORDER BY kills DESC, rounds DESC, w.weapon",
         {"queue_id": queue_id, **scope(season, start, end), **params},
     )
-    return cursor.fetchall()
 
 
 def agent_map_stats(
@@ -948,14 +776,14 @@ def agent_map_stats(
         "JOIN agents ON agents.agent_id = p.agent_id "
         "JOIN maps ON maps.map_id = m.map_id "
     )
-    cursor = conn.execute(
+    return fetch_all(
+        conn,
         f"SELECT agents.name AS agent, maps.name AS map, {TOTALS} "
         f"{FROM_AND_WHERE.format(join=join, accounts=accounts)}"
         "GROUP BY agents.name, maps.name "
         "ORDER BY agents.name, matches DESC, maps.name",
         {"queue_id": queue_id, **scope(season, start, end), **params},
     )
-    return cursor.fetchall()
 
 
 def match_series(
@@ -989,7 +817,8 @@ def match_series(
         "m.match_id, m.started_at, a.name, a.tag, p.puuid, agents.name, maps.name, "
         "t.rounds_won, t.rounds_lost"
     )
-    cursor = conn.execute(
+    return fetch_all(
+        conn,
         "SELECT m.match_id, m.started_at, a.name, a.tag, p.puuid, "
         "agents.name AS agent, maps.name AS map, "
         "t.rounds_won AS team_rounds_won, t.rounds_lost AS team_rounds_lost, "
@@ -997,7 +826,6 @@ def match_series(
         f"{FROM_AND_WHERE.format(join=join, accounts=accounts)}"
         f"GROUP BY {grouped} "
         "ORDER BY m.started_at DESC, m.match_id DESC, a.name, a.tag "
-        f"{'' if limit is None else 'LIMIT :limit'}",
+        f"{'' if limit is None else 'LIMIT %(limit)s'}",
         {"queue_id": queue_id, **scope(season, start, end), **params, "limit": limit},
     )
-    return cursor.fetchall()

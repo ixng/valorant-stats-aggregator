@@ -360,7 +360,6 @@ def store(conn, match):
             "season": "e11a5",
         },
     )
-    conn.commit()
 
 
 @pytest.fixture
@@ -380,7 +379,9 @@ def feed(monkeypatch):
 
 
 def stored_ids(conn):
-    return {row[0] for row in conn.execute("SELECT match_id FROM matches")}
+    return {
+        row["match_id"] for row in db.fetch_all(conn, "SELECT match_id FROM matches")
+    }
 
 
 def test_the_first_run_sweeps_everything_and_records_the_newest(conn, feed):

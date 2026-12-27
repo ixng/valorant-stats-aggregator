@@ -1,11 +1,8 @@
 """Tests for report's formatting, the one place figures are rounded."""
 
-import sqlite3
-
 import pytest
 from conftest import MATE, ME, add_match
 
-import config
 import db
 import report
 
@@ -49,16 +46,11 @@ def test_select_accounts_names_the_bad_entry(wanted, message):
         report.select_accounts(STORED, wanted)
 
 
-def test_the_combined_row_covers_only_the_accounts_chosen(
-    conn, tmp_path, monkeypatch, capsys
-):
+def test_the_combined_row_covers_only_the_accounts_chosen(conn, capsys):
     """Through main, so the flags, the selection and the query are tested together."""
     db.save_account(conn, "puuid-alt", "alt", "tag")
     add_match(conn, "match-shared", [(ME, {}), (MATE, {})])
     add_match(conn, "match-alt", [("puuid-alt", {"kills": 7})])
-    path = tmp_path / "valstats.db"
-    conn.backup(sqlite3.connect(path))
-    monkeypatch.setattr(config, "DB_PATH", path)
 
     status = report.main(["--account", "me#tag", "--account", "alt#tag"])
 
@@ -76,23 +68,18 @@ def test_the_combined_row_covers_only_the_accounts_chosen(
 # ----------------------------------------------------------------------------
 
 
-def run_report(conn, tmp_path, monkeypatch, capsys, argv):
-    path = tmp_path / "valstats.db"
-    conn.backup(sqlite3.connect(path))
-    monkeypatch.setattr(config, "DB_PATH", path)
+def run_report(capsys, argv):
+    """Run report against the test database. Returns (status, stdout lines, stderr)."""
     status = report.main(argv)
     output = capsys.readouterr()
     return status, output.out.splitlines(), output.err
 
 
-def test_start_and_end_narrow_the_headline(conn, tmp_path, monkeypatch, capsys):
+def test_start_and_end_narrow_the_headline(conn, capsys):
     add_match(conn, "match-sep", [(ME, {})], started_at="2026-09-15T12:00:00.1Z")
     add_match(conn, "match-oct", [(ME, {})], started_at="2026-10-15T12:00:00.1Z")
 
     status, lines, _ = run_report(
-        conn,
-        tmp_path,
-        monkeypatch,
         capsys,
         ["--account", "me#tag", "--start", "2026-10-01", "--end", "2026-11-01"],
     )
@@ -113,27 +100,25 @@ def test_start_and_end_narrow_the_headline(conn, tmp_path, monkeypatch, capsys):
         ),
     ],
 )
-def test_a_bad_range_is_refused(conn, tmp_path, monkeypatch, capsys, argv, message):
-    status, _, error = run_report(conn, tmp_path, monkeypatch, capsys, argv)
+def test_a_bad_range_is_refused(conn, capsys, argv, message):
+    status, _, error = run_report(capsys, argv)
 
     assert status == 1
     assert message in error
 
 
-def test_agent_map_stars_the_best_map(conn, tmp_path, monkeypatch, capsys):
+def test_agent_map_stars_the_best_map(conn, capsys):
     db.insert_map(conn, {"map_id": "map-bind", "name": "Bind", "is_standard_map": 1})
     for number in range(5):
         add_match(conn, f"match-a{number}", [(ME, {})], won=int(number < 4))
     for number in range(6):
         add_match(conn, f"match-b{number}", [(ME, {})], won=int(number < 3))
-    conn.execute(
-        "UPDATE matches SET map_id = 'map-bind' WHERE match_id LIKE 'match-b%'"
+    # No parameters, so the % needs no escaping.
+    db.execute(
+        conn, "UPDATE matches SET map_id = 'map-bind' WHERE match_id LIKE 'match-b%'"
     )
-    conn.commit()
 
-    status, lines, _ = run_report(
-        conn, tmp_path, monkeypatch, capsys, ["--split", "agent-map"]
-    )
+    status, lines, _ = run_report(capsys, ["--split", "agent-map"])
 
     assert status == 0
     assert lines[2].split()[:2] == ["Jett", "11"]
@@ -142,9 +127,7 @@ def test_agent_map_stars_the_best_map(conn, tmp_path, monkeypatch, capsys):
     assert lines[4].split()[:3] == ["*", "Ascent", "5"]
 
 
-def test_recent_lists_matches_newest_first_with_a_sparkline(
-    conn, tmp_path, monkeypatch, capsys
-):
+def test_recent_lists_matches_newest_first_with_a_sparkline(conn, capsys):
     add_match(
         conn, "match-1", [(ME, {"headshots": 10})], started_at="2026-09-01T12:00:00.1Z"
     )
@@ -158,9 +141,7 @@ def test_recent_lists_matches_newest_first_with_a_sparkline(
         rounds_lost=13,
     )
 
-    status, lines, _ = run_report(
-        conn, tmp_path, monkeypatch, capsys, ["--recent", "5"]
-    )
+    status, lines, _ = run_report(capsys, ["--recent", "5"])
 
     assert status == 0
     assert lines[2].startswith("2026-09-02 12:00")

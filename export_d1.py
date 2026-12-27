@@ -254,18 +254,19 @@ def statements(tables):
         yield from inserts(table, columns, rows)
 
 
-def main(argv=None):
-    conn = db.connect(config.DB_PATH)
-    try:
-        tables = {
-            "totals": (TOTALS_COLUMNS, collect_totals(conn)),
-            "sides": (SIDES_COLUMNS, collect_sides(conn)),
-            "weapons": (WEAPONS_COLUMNS, collect_weapons(conn)),
-            "standings": (STANDINGS_COLUMNS, collect_standings(conn)),
-            "seasons": (SEASONS_COLUMNS, collect_seasons(conn)),
-        }
-    finally:
-        conn.close()
+DESCRIPTION = "Write the stored aggregates to worker/stats.sql for Cloudflare D1."
+
+
+def main():
+    """Write the export. Returns 0, or 1 if there was nothing to export."""
+    conn = db.connect()
+    tables = {
+        "totals": (TOTALS_COLUMNS, collect_totals(conn)),
+        "sides": (SIDES_COLUMNS, collect_sides(conn)),
+        "weapons": (WEAPONS_COLUMNS, collect_weapons(conn)),
+        "standings": (STANDINGS_COLUMNS, collect_standings(conn)),
+        "seasons": (SEASONS_COLUMNS, collect_seasons(conn)),
+    }
 
     if not tables["totals"][1]:
         print("nothing to export", file=sys.stderr)
@@ -276,7 +277,3 @@ def main(argv=None):
     counts = ", ".join(f"{len(rows)} {table}" for table, (_, rows) in tables.items())
     print(f"wrote {counts} to {config.OUT_PATH}")
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

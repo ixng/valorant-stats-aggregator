@@ -47,8 +47,8 @@ With user accounts now in the scope, the web layer is written once in Django ins
 NEW ADDITIONS! Which progress from Milestone 6 onwards
 | SEASON | State |
 |---|---|
-| 1. Capture the data already archived but not stored | in progress |
-| 2. Django, including the web interface | not started |
+| 1. Capture the data already archived but not stored | done |
+| 2. Django, including the web interface | in progress |
 | 3. User accounts and queued ingestion | not started |
 | 4. Deployment and scheduled runs | not started |
 
@@ -59,7 +59,7 @@ NEW ADDITIONS! Which progress from Milestone 6 onwards
 
 Two runtime dependencies, `requests` and `python-dotenv` . Everything else is standard library: `sqlite3`, `tomllib`, `zlib`.
 
-Django for the web layer once it exists.
+Django for the web layer, with `dj-database-url` reading the database from `DATABASE_URL`.
 
 Match data comes from the [HenrikDev unofficial VALORANT API](https://docs.henrikdev.xyz/valorant/general), because Riot's official VALORANT API does not issue personal keys and a multi-account tracker is not an approved production use case.
 
@@ -132,7 +132,31 @@ tag = "bossm"
 
 `weapons.toml` names the three weapon ids the API sends without a name: Chamber's Headhunter and Tour de Force, and Neon's Overdrive, each identified from who used it across the archive.
 
-`agents.toml` gives every agent its role (Controller, Duelist, Initiator or Sentinel), which match data never includes. If you play an agent it does not list yet, `ingest.py` names them at the end of every run until it is added.
+`agents.toml` gives every agent its role (Controller, Duelist, Initiator or Sentinel), which match data never includes. If you play an agent it does not list yet, `manage.py ingest` names them at the end of every run until it is added.
+
+### The Django site
+
+The dashboard is private, behind Django's login. Its settings come from the environment, through the same `.env` (`.env.example` lists them all). On a development machine, add:
+
+```
+DEBUG=true
+```
+
+Without `DEBUG=true`, Django refuses to start unless `SECRET_KEY` is set, so a server that forgot its settings fails closed.
+
+Migrations own the schema. A database that already has the match tables is marked as migrated for them, after taking a copy, and then migrated for real for Django's own tables:
+
+```bash
+cp valstats.db valstats.before-django.db
+python manage.py migrate matches 0001 --fake
+python manage.py migrate
+python manage.py createsuperuser
+python manage.py runserver
+```
+
+A fresh database skips the `--fake` line. Then sign in at http://127.0.0.1:8000/.
+
+Every command below refuses to run against a database with unapplied migrations, and says to migrate first, rather than failing on a missing table.
 
 ---
 
@@ -141,7 +165,7 @@ tag = "bossm"
 ### Resolve accounts to PUUIDs
 
 ```bash
-python resolve.py
+python manage.py resolve
 ```
 
 Resolves every account in the config and caches the result. Exits 0 when every account succeeded and 1 if any failed, so a scheduled run can be checked by its exit status.
@@ -149,20 +173,20 @@ Resolves every account in the config and caches the result. Exits 0 when every a
 ### Fetch and store matches
 
 ```bash
-python ingest.py
+python manage.py ingest
 ```
 
 Stops at the first page whose matches are all already stored and that reaches back to where the account's last finished run got to (`accounts.synced_through`), which makes a routine run take about five seconds rather than ten minutes. The first run for an account, or after the column was added, sweeps its whole window once. PS first ingestion may take 4-10 minutes depending on how many accounts you're trying to ingest.
 
 ```bash
-python ingest.py --full
+python manage.py ingest --full
 ```
 
 Sweeps each account's entire window instead, which is how the stop rule gets checked for gaps.
 
 ```bash
-python ingest.py --match 65edead3-8ddb-4dfe-a028-08578a52ae97
-python ingest.py --match "https://tracker.gg/valorant/match/65edead3-8ddb-4dfe-a028-08578a52ae97"
+python manage.py ingest --match 65edead3-8ddb-4dfe-a028-08578a52ae97
+python manage.py ingest --match "https://tracker.gg/valorant/match/65edead3-8ddb-4dfe-a028-08578a52ae97"
 ```
 
 Fetches only the matches named, by id or by a link containing one, and stores them like any other, archive included. The API's list for an account can leave out games it still serves by id: a full sweep of one account returned all 249 matches its list held, while Tracker.gg showed 11 more in one act. Repeat `--match` for several; each id is reported as stored, already stored, or not served.
@@ -170,25 +194,25 @@ Fetches only the matches named, by id or by a link containing one, and stores th
 ### Print the stats
 
 ```bash
-python report.py
+python manage.py report
 ```
 
 ```bash
-python report.py --split agent
-python report.py --split role
-python report.py --split map
-python report.py --split month
-python report.py --split act
-python report.py --split agent-map
-python report.py --split side
-python report.py --split weapon
-python report.py --account "donner kebab#bossm"
-python report.py --account "donner kebab#bossm" --account "the alchemist#fmab"
-python report.py --queue competitive
-python report.py --season e11a5
-python report.py --season latest
-python report.py --start 2026-09-01 --end 2026-10-01
-python report.py --recent 20
+python manage.py report --split agent
+python manage.py report --split role
+python manage.py report --split map
+python manage.py report --split month
+python manage.py report --split act
+python manage.py report --split agent-map
+python manage.py report --split side
+python manage.py report --split weapon
+python manage.py report --account "donner kebab#bossm"
+python manage.py report --account "donner kebab#bossm" --account "the alchemist#fmab"
+python manage.py report --queue competitive
+python manage.py report --season e11a5
+python manage.py report --season latest
+python manage.py report --start 2026-09-01 --end 2026-10-01
+python manage.py report --recent 20
 ```
 
 Reads the local database only and makes no API calls. Without `--season` every act is combined. `--start` and `--end` narrow any view to a UTC date or time range, start included and end not, so `--end 2026-10-01` keeps all of 30 September; they combine with `--season`. `--split month` and `--split act` run oldest first, as trends. `--split agent-map` lists each agent's maps under it and stars its best: the highest win rate among maps with at least 5 matches. `--recent N` lists the latest N matches one by one, newest first, then a line of headshot % across them. Repeating `--account` combines exactly those accounts, still counting a match they played together once; without it, every account is combined. The headline view also prints each account's current rank, peak rank and level, for the act chosen.
@@ -196,24 +220,26 @@ Reads the local database only and makes no API calls. Without `--season` every a
 ### Rebuild from the archive
 
 ```bash
-python rebuild.py
-python rebuild.py --replace
+python manage.py rebuild
+python manage.py rebuild --replace
 ```
 
-Every match's raw API response is stored compressed in `match_archives`. When the extractor learns to read a new field, `rebuild.py` replays every archived match through it into a fresh `valstats.rebuilt.db`, so the new column is filled for all of history and not just for matches ingested from then on. It makes no API calls, which matters because the API no longer serves the older matches.
+Every match's raw API response is stored compressed in `match_archives`. When the extractor learns to read a new field, `rebuild` replays every archived match through it, so the new column is filled for all of history and not just for matches ingested from then on. It makes no API calls, which matters because the API no longer serves the older matches.
 
-It then compares every column the old file already had against the rebuilt one, and `--replace` swaps the new file in only if they all match, keeping the old one as `valstats.before-rebuild-<timestamp>.db`. After changing the schema, rebuild before ingesting: `ingest.py` writes to the new columns and fails on a database that does not have them yet.
+It copies the database to `valstats.rebuilt.db`, migrates the copy, empties the match tables and replays the archive into them. The copy keeps Django's own tables, so the login and the migration history survive. It then compares every column the old file already had against the rebuilt one, and `--replace` swaps the new file in only if they all match, keeping the old one as `valstats.before-rebuild-<timestamp>.db`.
+
+A schema change is a new migration in `matches/migrations`. When it adds a column the archive can fill, run `rebuild` instead of `migrate`: the migration then runs on the copy, the column is filled from the archive, and the old file, which lacks the column, is the one compared against.
 
 ### Publish the aggregates
 
 ```bash
-python ingest.py --publish
+python manage.py ingest --publish
 ```
 
 Every ingest run ends by writing the export to `worker/stats.sql`, which is local and takes under a second. `--publish` also loads it into D1 with wrangler, but not after a run in which any account failed, since quietly short figures on the public API are worse than slightly stale ones. By hand, the same two steps are:
 
 ```bash
-python export_d1.py
+python manage.py export
 cd worker && npx wrangler d1 execute valstats --remote --file stats.sql -y
 ```
 
@@ -226,7 +252,7 @@ curl -s https://valstats-api.ixng.workers.dev/stats/combined | grep -E 'season|m
 
 ## Tests and CI
 
-168 tests, run by GitHub Actions on every push and every pull request along with
+197 tests, run by GitHub Actions on every push and every pull request along with
 `ruff` and `black --check`.
 
 ```bash
@@ -239,11 +265,14 @@ pytest -v
 | `tests/test_db.py` | 65 | The per-match counting rule, choosing any subset of accounts, enemy-only damage, attack and defence, kills with a weapon against rounds carrying it, roles and which agents lack one, the queue and act filters, date ranges at their edges and every query honouring them, the month and act trends, agents by map, the match-by-match series, rank and peak rank, idempotency, the split allowlist, the foreign key pragma |
 | `tests/test_ingest.py` | 38 | First bloods, and the round analysis: KAST and the trade window, enemy-only kills and damage, aces, flawless rounds, surrendered rounds, which side attacked, and how a weapon is named; where paging stops, including past a page of games shared with another account, that a run that gives up or hits the page cap records nothing, fetching single matches by id or Tracker.gg link, and that every run exports while only `--publish` loads it, and never after a failed account |
 | `tests/test_stats.py` | 16 | The formulas, per match, per side and per weapon, against figures worked out by hand, that no rounding happens, the zero-denominator cases, and how an agent's best map is chosen |
-| `tests/test_rebuild.py` | 8 | That the archive reproduces the database, fills a new column, gives agents their roles, carries each account's sync point, and that a changed value is caught |
+| `tests/test_rebuild.py` | 10 | That the archive reproduces the database, fills a new column, gives agents their roles, carries each account's sync point, and that a changed value is caught; that rebuilding a whole file keeps Django's tables, replays into emptied tables and never writes to the old file |
 | `tests/test_export.py` | 11 | What gets published per act, that only the splits the Worker serves are published and in the order the local queries give, agent-map rows, KAST, aces and flawless rounds, attack and defence, weapons, that ranks are never combined, and that the export loads into the Worker's schema |
+| `tests/test_migrations.py` | 4 | That the migrations create every match table, that the four two-column foreign keys survive, that the three large tables stay `WITHOUT ROWID`, and that no model change lacks a migration |
+| `tests/test_commands.py` | 6 | That every script has a `manage.py` command, that one runs and a failed run exits non-zero, and that the commands refuse a database with unapplied migrations, except `rebuild` |
+| `tests/test_web.py` | 17 | That settings refuse to start without a `SECRET_KEY` outside development and read `DEBUG` strictly, that every page sends a signed-out visitor to login, signing in and out, and that the admin turns away anyone not staff |
 | `tests/test_report.py` | 14 | Rounding at display, including that a delta rounding to zero prints without a minus sign, choosing accounts with `--account`, date ranges and bad ones, the starred best map, and the recent matches with their sparkline |
 
-The tests need no database and no API key. The config tests read fixtures committed to the repository, and the database tests build their own in-memory data base from the real schema, so that no cross-test contamination can happen.
+The tests need no database and no API key. The config tests read fixtures committed to the repository. Every database test runs against a database built from the migrations once per run, in memory, inside a transaction rolled back when the test ends, so no test can contaminate another. The rebuild tests use migrated files in a temporary folder, reached as second databases the way `rebuild` reaches its own.
 
 ---
 
@@ -268,7 +297,7 @@ The aggregates are published as a read-only JSON API on Cloudflare Workers, back
 
 Every match view includes KAST%, aces and flawless rounds alongside K/D, ACS, ADR, damage delta and headshot %.
 
-**Not published, on purpose:** the match-by-match list (`report.py --recent`) and arbitrary date ranges (`--start`, `--end`). Both need one row per match, and only sums leave the machine. Acts and months are the finest grain the API serves.
+**Not published, on purpose:** the match-by-match list (`manage.py report --recent`) and arbitrary date ranges (`--start`, `--end`). Both need one row per match, and only sums leave the machine. Acts and months are the finest grain the API serves.
 
 `{account}` is `combined` or a percent-encoded Riot ID, so `donner%20kebab%23bossm`.
 
@@ -298,7 +327,7 @@ npx wrangler d1 create <db-name>
 `d1 create` prints a `database_id`. In `worker/wrangler.jsonc`, replace `database_id` with yours, set `database_name` to `<db-name>`, and change `name` since it becomes your hostname.
 
 ```bash
-cd .. && python export_d1.py
+cd .. && python manage.py export
 cd worker && npx wrangler d1 execute <db-name> --remote --file stats.sql -y
 npx wrangler deploy
 ```
@@ -307,7 +336,7 @@ npx wrangler deploy
 
 There are no secrets to set in Cloudflare. The Worker holds no API key and calls nothing but its own database.
 
-`stats.sql` carries the schema, so there is no separate schema step. To publish new numbers later, run `python ingest.py --publish`, after changing `--publish`'s database name in `ingest.py` to yours. `deploy` is only for Worker code changes.
+`stats.sql` carries the schema, so there is no separate schema step. To publish new numbers later, run `python manage.py ingest --publish`, after changing `--publish`'s database name in `ingest.py` to yours. `deploy` is only for Worker code changes.
 
 --
 
@@ -351,7 +380,7 @@ The key decisions I had to make during this project listed as bullet points:
 
 **No extra indexes yet, chosen by measurement -** I timed every query the report and the export run on a copy of the real database, 773 matches and 125,683 rows of per-round stats, then again with each candidate index. Without any, the report's views take 0.2 to 3 ms, attack/defence and weapons over every act about 30 ms, and the whole D1 export about 280 ms. An index on `performances(puuid)` made the every-act views a little faster, but SQLite then started the per-act queries from it, reading an account's rows across every act and discarding most of them, which made the export about 2.5 times slower (280 to 720 ms). `round_performances(puuid)` did the same to the per-round queries, the export reaching about 1.1 s. `matches(started_at)` made no difference, date ranges included, and `matches(queue_id, season, started_at)` saved about 25 ms on the export while slowing the headline and totals, too little to be worth keeping. So none were added. `performances(puuid)` should pay off once many users' matches make one account a small slice of the table, so it gets measured again then.
 
-**Planner statistics are refreshed after every write -** `ANALYZE` stores row counts so SQLite picks a sensible order to join the tables in. It is the biggest single speed-up in the project: run at the end of `ingest.py` and `rebuild.py`, it took the export from 326 ms to 59 ms on the same data. Ranking only the tracked accounts in `standings`, instead of all ten players and then discarding nine, took it from about 390 ms to 326 ms, and together with a freshly rebuilt file the export is now 34 ms.
+**Planner statistics are refreshed after every write -** `ANALYZE` stores row counts so SQLite picks a sensible order to join the tables in. It is the biggest single speed-up in the project: run at the end of `ingest` and `rebuild`, it took the export from 326 ms to 59 ms on the same data. Ranking only the tracked accounts in `standings`, instead of all ten players and then discarding nine, took it from about 390 ms to 326 ms, and together with a freshly rebuilt file the export is now 34 ms.
 
 ---
 
@@ -385,7 +414,7 @@ An earlier version of this section claimed the first ingestion run captured the 
 
 Matches do leave the window eventually, so each raw response is still archived at ingestion and `load_archive` can replay saved pages with no network calls. A run that fails unnoticed for two weeks is now recoverable, because those matches are still inside the window. Reliability of the data ingested matters since a silent partial failure produces aggregates that are wrong without looking wrong.
 
-**The window is not complete, even inside its dates.** For the alchemist#fmab in act e11a5, Tracker.gg shows 85 competitive matches and this database 75. Map by map, 11 games are missing (3 wins, 8 losses), and one Summit draw is counted by both. A full sweep returned exactly the 249 matches the API lists for that account, all already stored, and none were unavailable, so the API's list simply leaves those games out. Asked by id, through both the v4 and v2 single-match endpoints, the API answers "match not found" for them too. So they cannot be fetched from this API at all, and that account's e11a5 figures are short by those games. `ingest.py --match` stays for any game the list skips but the API still holds. Riot's own API, in Phase 3, should not have this gap.
+**The window is not complete, even inside its dates.** For the alchemist#fmab in act e11a5, Tracker.gg shows 85 competitive matches and this database 75. Map by map, 11 games are missing (3 wins, 8 losses), and one Summit draw is counted by both. A full sweep returned exactly the 249 matches the API lists for that account, all already stored, and none were unavailable, so the API's list simply leaves those games out. Asked by id, through both the v4 and v2 single-match endpoints, the API answers "match not found" for them too. So they cannot be fetched from this API at all, and that account's e11a5 figures are short by those games. `manage.py ingest --match` stays for any game the list skips but the API still holds. Riot's own API, in Phase 3, should not have this gap.
 
 ---
 
@@ -400,10 +429,21 @@ Matches do leave the window eventually, so each raw response is still archived a
 | `resolve.py` | resolves accounts to PUUIDs |
 | `ingest.py` | fetches matches and stores them |
 | `rebuild.py` | rebuilds the database from its archive of raw responses |
-| `db.py` | SQLite schema, writes and aggregation queries |
+| `db.py` | the connection, writes and aggregation queries |
 | `stats.py` | turns the stored sums into rates |
 | `report.py` | prints the stats in a terminal |
 | `export_d1.py` | writes the aggregates out as SQL for the deployed API |
+
+**The Django site:**
+
+| | |
+|---|---|
+| `manage.py` | Django's entry point |
+| `valstats/` | settings, read from the environment, and the URLs |
+| `users/` | the custom `User` model |
+| `matches/` | the match tables, created by hand-written SQL in its migration 0001, and the `manage.py` commands that run the pipeline |
+| `dashboard/` | the private dashboard |
+| `templates/` | the base page and the login page |
 
 **Everything else:**
 

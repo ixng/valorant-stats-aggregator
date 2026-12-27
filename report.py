@@ -1,7 +1,6 @@
 import argparse  # package that reads the command line for me
 import sys  # used for sys.exit so the scripts exit code reflects success or failure (0 success, 1 failure)
 
-import config
 import db  # to get the match counts and headline stats
 import stats  # turns the headline stats into rates such as acs, adr, winrate etc
 
@@ -219,12 +218,14 @@ def positive(text):
     return value
 
 
-def parse_args(argv=None):
-    parser = argparse.ArgumentParser(
-        description="Print the stats already stored by ingest.py. Reads the local "
-        "database only and makes no API calls."
-    )
+DESCRIPTION = (
+    "Print the stats already stored by manage.py ingest. Reads the local "
+    "database only and makes no API calls."
+)
 
+
+def add_arguments(parser):
+    """Add report's options to parser, for manage.py report and for parse_args."""
     view = parser.add_mutually_exclusive_group()
     view.add_argument(
         "--split",
@@ -265,6 +266,12 @@ def parse_args(argv=None):
         help="only matches before this UTC date or time; --end 2026-10-01 "
         "keeps all of 30 September",
     )
+
+
+def parse_args(argv=None):
+    """Read a command line. Returns the parsed arguments."""
+    parser = argparse.ArgumentParser(description=DESCRIPTION)
+    add_arguments(parser)
     return parser.parse_args(argv)
 
 
@@ -406,21 +413,24 @@ def select_accounts(stored, wanted):
 
         match = [a for a in stored if a["name"] == name and a["tag"] == tag]
         if not match:
-            raise ValueError(f"{name}#{tag} is not stored in {config.DB_PATH}")
+            raise ValueError(f"{name}#{tag} is not stored in the database")
         if match[0] not in selected:
             selected.append(match[0])
     return selected
 
 
 def main(argv=None):
+    """Parse argv and run. Returns the exit status run returns."""
+    return run(parse_args(argv))
+
+
+def run(args):
     """Print the stored stats for the configured accounts.
 
     Returns 0 once something was printed, or 1 if an --account named an
     account that is not stored, --season named an act with no stored matches,
     or --start and --end are not dates or not in order.
     """
-    args = parse_args(argv)
-
     try:
         start, end = db.time_bound(args.start), db.time_bound(args.end)
     except ValueError as error:
@@ -430,62 +440,54 @@ def main(argv=None):
         print("--start must be before --end", file=sys.stderr)
         return 1
 
-    conn = db.connect(config.DB_PATH)
-    try:
-        stored = db.all_accounts(conn)
-        accounts = stored
-        # None, not every PUUID listed, when nothing was chosen: the same
-        # meaning headline_stats gives it, and one fewer clause to build.
-        puuids = None
+    conn = db.connect()
+    stored = db.all_accounts(conn)
+    accounts = stored
+    # None, not every PUUID listed, when nothing was chosen: the same
+    # meaning headline_stats gives it, and one fewer clause to build.
+    puuids = None
 
-        if args.account:
-            try:
-                accounts = select_accounts(stored, args.account)
-            except ValueError as error:
-                print(error, file=sys.stderr)
-                return 1
-            puuids = [account["puuid"] for account in accounts]
-
-        season = args.season
-        known = [row["season"] for row in db.seasons(conn, args.queue)]
-        if season == "latest":
-            if not known:
-                print(f"no {args.queue} matches are stored", file=sys.stderr)
-                return 1
-            season = known[0]
-        elif season is not None and season not in known:
-            print(
-                f"no {args.queue} matches stored for season {season!r}; "
-                f"stored: {', '.join(known) or 'none'}",
-                file=sys.stderr,
-            )
+    if args.account:
+        try:
+            accounts = select_accounts(stored, args.account)
+        except ValueError as error:
+            print(error, file=sys.stderr)
             return 1
+        puuids = [account["puuid"] for account in accounts]
 
-        chosen = f"{len(accounts)} of {len(stored)} accounts"
+    season = args.season
+    known = [row["season"] for row in db.seasons(conn, args.queue)]
+    if season == "latest":
+        if not known:
+            print(f"no {args.queue} matches are stored", file=sys.stderr)
+            return 1
+        season = known[0]
+    elif season is not None and season not in known:
         print(
-            f"{args.queue}, {season or 'every act'}, {describe_range(start, end)}, "
-            f"{chosen}"
+            f"no {args.queue} matches stored for season {season!r}; "
+            f"stored: {', '.join(known) or 'none'}",
+            file=sys.stderr,
         )
-        filters = {"queue_id": args.queue, "season": season, "start": start, "end": end}
-        if args.recent:
-            print_recent(conn, puuids, filters, args.recent)
-        elif args.split == "side":
-            print_sides(conn, puuids, filters)
-        elif args.split == "weapon":
-            print_weapons(conn, puuids, filters)
-        elif args.split == "agent-map":
-            print_agent_maps(conn, puuids, filters)
-        elif args.split:
-            print_split(conn, args.split, puuids, filters)
-        else:
-            print_headline(conn, accounts, filters)
-            print()
-            print_standings(conn, accounts, filters)
-    finally:
-        conn.close()
+        return 1
 
+    chosen = f"{len(accounts)} of {len(stored)} accounts"
+    print(
+        f"{args.queue}, {season or 'every act'}, {describe_range(start, end)}, "
+        f"{chosen}"
+    )
+    filters = {"queue_id": args.queue, "season": season, "start": start, "end": end}
+    if args.recent:
+        print_recent(conn, puuids, filters, args.recent)
+    elif args.split == "side":
+        print_sides(conn, puuids, filters)
+    elif args.split == "weapon":
+        print_weapons(conn, puuids, filters)
+    elif args.split == "agent-map":
+        print_agent_maps(conn, puuids, filters)
+    elif args.split:
+        print_split(conn, args.split, puuids, filters)
+    else:
+        print_headline(conn, accounts, filters)
+        print()
+        print_standings(conn, accounts, filters)
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

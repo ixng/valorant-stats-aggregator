@@ -17,12 +17,14 @@ def resolve_account(conn, name, tag, api_key):
         return fetched_puuid
 
 
+DESCRIPTION = "Resolve every configured account's Riot ID to its PUUID and store it."
+
+
 def main():
-    """Loads the config and api-key, opens the database then resolves every account. If one account fails it reports it then continues with the rest. Exits with a non zero value if any account failed."""
+    """Loads the config and api-key, then resolves every account. If one account fails it reports it then continues with the rest. Exits with a non zero value if any account failed."""
     api_key = config.load_api_key()
     accounts = config.load_accounts(config.CONFIG_PATH)
-    conn = db.connect(config.DB_PATH)
-    db.create_accounts_table(conn)
+    conn = db.connect()
 
     failures = 0
     for name, tag in accounts:
@@ -34,14 +36,9 @@ def main():
             failures += 1
         except api.InvalidApiKey as e:
             print(f" ERROR: {e}", file=sys.stderr)
-            conn.close()
             sys.exit(1)
 
     if failures > 0:
         sys.exit(1)
     else:
         sys.exit(0)
-
-
-if __name__ == "__main__":
-    main()
