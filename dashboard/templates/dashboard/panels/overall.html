@@ -1,0 +1,52 @@
+{% load figures %}{% with h=panel.headline %}
+{% if not h.matches %}
+  <p class="empty">No competitive matches in this selection.</p>
+{% else %}
+  <dl class="tiles" data-row="{{ h.label }}">
+    <div class="tile"><dt>Matches</dt><dd data-stat="matches">{{ h.matches }}</dd></div>
+    <div class="tile"><dt>Win rate</dt><dd data-stat="win_rate">{{ h.win_rate|fixed:1 }}<span class="unit">%</span></dd></div>
+    <div class="tile"><dt>K/D</dt><dd data-stat="kd">{{ h.kd|fixed:2 }}</dd></div>
+    <div class="tile"><dt>ACS</dt><dd data-stat="acs">{{ h.acs|fixed:1 }}</dd></div>
+    <div class="tile"><dt>ADR</dt><dd data-stat="adr">{{ h.adr|fixed:1 }}</dd></div>
+    <div class="tile"><dt>Headshot rate</dt><dd data-stat="hs_percent">{{ h.hs_percent|fixed:1 }}<span class="unit">%</span></dd></div>
+    <div class="tile"><dt>KAST</dt><dd data-stat="kast">{{ h.kast|fixed:1 }}<span class="unit">%</span></dd></div>
+    <div class="tile"><dt>Damage delta per round</dt><dd data-stat="dd_delta" class="delta {{ h.dd_delta|direction }}">{{ h.dd_delta|delta:1 }}</dd></div>
+    <div class="tile"><dt>First bloods</dt><dd data-stat="first_bloods">{{ h.first_bloods|count }}</dd></div>
+    <div class="tile"><dt>Aces</dt><dd data-stat="aces">{{ h.aces|count }}</dd></div>
+    <div class="tile"><dt>Flawless rounds</dt><dd data-stat="flawless">{{ h.flawless|count }}</dd></div>
+  </dl>
+{% endif %}
+{% endwith %}
+
+{% if panel.accounts %}
+  <h2>By account</h2>
+  <div class="table-wrap">
+    <table class="stats">
+      <thead>{% include "dashboard/_stat_head.html" with first="Account" %}</thead>
+      <tbody>
+        {% for row in panel.accounts %}
+          <tr data-row="{{ row.label }}"><th scope="row" class="label">{{ row.label }}</th>{% include "dashboard/_stat_cells.html" %}</tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="note">A match two chosen accounts played together counts once in the tiles above and once for each account here.</p>
+{% endif %}
+
+<h2>Rank and level</h2>
+<div class="table-wrap">
+  <table class="standings">
+    <thead><tr><th scope="col" class="label">Account</th><th scope="col">Rank</th><th scope="col">Peak</th><th scope="col">Level</th></tr></thead>
+    <tbody>
+      {% for standing in panel.standings %}
+        <tr data-row="{{ standing.name }}#{{ standing.tag }}">
+          <th scope="row" class="label">{{ standing.name }}#{{ standing.tag }}</th>
+          <td data-stat="rank">{{ standing.current_tier|default:"-" }}</td>
+          <td data-stat="peak">{{ standing.peak_tier|default:"-" }}</td>
+          <td data-stat="level">{{ standing.level|count }}</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="note">Ranks are per account and never combined. The rank is the one held going into the latest match in range; the peak is the highest held in range.</p>

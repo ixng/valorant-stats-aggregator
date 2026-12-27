@@ -137,6 +137,69 @@ def set_synced_through(conn, puuid, started_at):
 
 
 # ----------------------------------------------------------------------------
+# Ingest runs, for the dashboard's status page
+# ----------------------------------------------------------------------------
+
+
+def utc_now():
+    """The current UTC time as ISO 8601 text to the microsecond, e.g. 2026-12-20T20:09:45.123456Z."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def start_ingest_run(conn, started_at, mode):
+    """Record that a run began. mode is sweep, full or match."""
+    execute(
+        conn,
+        "INSERT INTO ingest_runs (started_at, mode) VALUES (%(started_at)s, %(mode)s)",
+        {"started_at": started_at, "mode": mode},
+    )
+
+
+def finish_ingest_run(conn, started_at, finished_at, new_matches, failed_accounts):
+    """Record how the run that began at started_at ended."""
+    execute(
+        conn,
+        "UPDATE ingest_runs SET finished_at = %(finished_at)s, "
+        "new_matches = %(new_matches)s, failed_accounts = %(failed_accounts)s "
+        "WHERE started_at = %(started_at)s",
+        {
+            "started_at": started_at,
+            "finished_at": finished_at,
+            "new_matches": new_matches,
+            "failed_accounts": failed_accounts,
+        },
+    )
+
+
+def ingest_runs(conn, limit=10):
+    """Return the latest runs, newest first. finished_at is None for one that never ended."""
+    return fetch_all(
+        conn,
+        "SELECT started_at, finished_at, mode, new_matches, failed_accounts "
+        "FROM ingest_runs ORDER BY started_at DESC LIMIT %(limit)s",
+        {"limit": limit},
+    )
+
+
+def account_status(conn):
+    """Return each tracked account's sync point, newest stored match and match count.
+
+    Counts every queue, since this answers "is ingestion keeping up", not a
+    stats question. newest_match is None for an account with nothing stored.
+    """
+    return fetch_all(
+        conn,
+        "SELECT a.name, a.tag, a.puuid, a.synced_through, "
+        "MAX(m.started_at) AS newest_match, COUNT(m.match_id) AS matches "
+        "FROM accounts a "
+        "LEFT JOIN performances p ON p.puuid = a.puuid "
+        "LEFT JOIN matches m ON m.match_id = p.match_id "
+        "GROUP BY a.name, a.tag, a.puuid, a.synced_through "
+        "ORDER BY a.name",
+    )
+
+
+# ----------------------------------------------------------------------------
 # Maps written from the config
 # ----------------------------------------------------------------------------
 

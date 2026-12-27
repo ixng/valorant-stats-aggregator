@@ -1,0 +1,21 @@
+{% if not panel.agents %}
+  <p class="empty">No competitive matches in this selection.</p>
+{% else %}
+  <div class="table-wrap">
+    <table class="stats nested">
+      <thead>{% include "dashboard/_stat_head.html" with first="Agent / map" %}</thead>
+      {% for row in panel.agents %}
+        <tbody>
+          <tr class="group" data-row="{{ row.label }}"><th scope="row" class="label">{{ row.label }}</th>{% include "dashboard/_stat_cells.html" %}</tr>
+          {% for map in row.maps %}
+            <tr data-row="{{ map.label }}"{% if map.best %} data-best class="best"{% endif %}>
+              <th scope="row" class="label indent">{{ map.label }}{% if map.best %} <span class="badge">Best map</span>{% endif %}</th>
+              {% include "dashboard/_stat_cells.html" with row=map %}
+            </tr>
+          {% endfor %}
+        </tbody>
+      {% endfor %}
+    </table>
+  </div>
+  <p class="note">Each agent's best map has the highest win rate among maps with at least {{ panel.min_matches }} matches, ties going to more matches, then K/D. An agent with no such map has none marked.</p>
+{% endif %}

@@ -1,5 +1,7 @@
 """Tests for the values ingest.py works out itself, and for how it pages the API."""
 
+import argparse
+
 import pytest
 
 import api
@@ -600,3 +602,61 @@ def test_a_failed_push_is_reported(publishing, capsys):
 
     assert not ingest.export_and_publish(publish=True, failures=0)
     assert "wrangler exited 1" in capsys.readouterr().err
+
+
+# ----------------------------------------------------------------------------
+# Recording each run, for the dashboard's status page
+# ----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def one_account_run(conn, monkeypatch):
+    """ingest.run with one configured account, no API and no export.
+
+    Returns the dict ingest_account's stand-in reads: set "raise" to an
+    exception to make the account fail.
+    """
+    behaviour = {"raise": None}
+
+    def ingest_account(conn, puuid, api_key, label, full=False):
+        if behaviour["raise"]:
+            raise behaviour["raise"]
+        store(conn, history(1)[0])
+        return 1, 0
+
+    monkeypatch.setattr(ingest.config, "load_api_key", lambda: "key")
+    monkeypatch.setattr(ingest.config, "load_accounts", lambda path: [("me", "tag")])
+    monkeypatch.setattr(ingest.resolve, "resolve_account", lambda *args: ME)
+    monkeypatch.setattr(ingest, "ingest_account", ingest_account)
+    monkeypatch.setattr(ingest, "export_and_publish", lambda publish, failures: True)
+    return behaviour
+
+
+def test_a_run_is_recorded_with_what_it_found(conn, one_account_run):
+    status = ingest.run(argparse.Namespace(full=True, match=None, publish=False))
+
+    (run,) = db.ingest_runs(conn)
+    assert status == 0
+    assert (run["mode"], run["new_matches"], run["failed_accounts"]) == ("full", 1, 0)
+    assert run["finished_at"] >= run["started_at"]
+
+
+def test_a_failed_account_is_recorded(conn, one_account_run):
+    one_account_run["raise"] = api.RequestFailed("unavailable")
+
+    status = ingest.run(argparse.Namespace(full=False, match=None, publish=False))
+
+    (run,) = db.ingest_runs(conn)
+    assert status == 1
+    assert (run["mode"], run["failed_accounts"]) == ("sweep", 1)
+
+
+def test_a_run_stopped_by_a_rejected_key_is_left_unfinished(conn, one_account_run):
+    """The status page shows it as a run that did not finish."""
+    one_account_run["raise"] = api.InvalidApiKey("rejected")
+
+    with pytest.raises(SystemExit):
+        ingest.run(argparse.Namespace(full=False, match=None, publish=False))
+
+    (run,) = db.ingest_runs(conn)
+    assert run["finished_at"] is None

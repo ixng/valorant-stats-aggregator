@@ -191,6 +191,29 @@ python manage.py ingest --match "https://tracker.gg/valorant/match/65edead3-8ddb
 
 Fetches only the matches named, by id or by a link containing one, and stores them like any other, archive included. The API's list for an account can leave out games it still serves by id: a full sweep of one account returned all 249 matches its list held, while Tracker.gg showed 11 more in one act. Repeat `--match` for several; each id is reported as stored, already stored, or not served.
 
+### The dashboard
+
+```bash
+python manage.py runserver
+```
+
+Then sign in at http://127.0.0.1:8000/. The dashboard is private: every page needs a login, and a new page is private unless its view says otherwise.
+
+Its URLs follow the Worker's, so `/stats/combined/agent` is the same split in HTML here and in JSON there, and `/stats/donner%20kebab%23bossm` is one account. Filters go in the query string and every link keeps them:
+
+| | |
+|---|---|
+| `?season=e11a5` | one act; `all` for every act; left out, the latest act, as on the Worker |
+| `?start=2026-09-01&end=2026-10-01` | a UTC range, the start included and the end not |
+| `?account=name%23tag` | repeat it to combine any subset; left out, every account |
+| `?recent=50` | on the match list, how many to show: 20, 50, 100 or `all` |
+
+The tabs cover every split the Worker serves, plus two things that stay private: the match-by-match list with a headshot sparkline, and the status page, with each account's sync point and the last ten ingest runs, including any that did not finish. Changing a filter or a tab swaps the panel in place with htmx and updates the address bar; with JavaScript off every link and the filter form still work as plain pages.
+
+Every figure comes from the same `db` queries and `stats` functions `report` uses, so the page and the terminal cannot disagree. The trend charts on Months and Acts are drawn from values the server rendered into the page, rounded as the table under them is, and only for a measure with at least three periods that are not all equal.
+
+htmx and Chart.js are committed in `static/vendor/` at pinned versions, with their sources and checksums in its README, so the dashboard makes no request to a third party.
+
 ### Print the stats
 
 ```bash
@@ -252,7 +275,7 @@ curl -s https://valstats-api.ixng.workers.dev/stats/combined | grep -E 'season|m
 
 ## Tests and CI
 
-197 tests, run by GitHub Actions on every push and every pull request along with
+252 tests, run by GitHub Actions on every push and every pull request along with
 `ruff` and `black --check`.
 
 ```bash
@@ -263,13 +286,15 @@ pytest -v
 |---|---|---|
 | `tests/test_config.py` | 16 | Every way a config file can be malformed, a misspelt role, and that the real weapons and agents files load |
 | `tests/test_db.py` | 65 | The per-match counting rule, choosing any subset of accounts, enemy-only damage, attack and defence, kills with a weapon against rounds carrying it, roles and which agents lack one, the queue and act filters, date ranges at their edges and every query honouring them, the month and act trends, agents by map, the match-by-match series, rank and peak rank, idempotency, the split allowlist, the foreign key pragma |
-| `tests/test_ingest.py` | 38 | First bloods, and the round analysis: KAST and the trade window, enemy-only kills and damage, aces, flawless rounds, surrendered rounds, which side attacked, and how a weapon is named; where paging stops, including past a page of games shared with another account, that a run that gives up or hits the page cap records nothing, fetching single matches by id or Tracker.gg link, and that every run exports while only `--publish` loads it, and never after a failed account |
+| `tests/test_ingest.py` | 41 | First bloods, and the round analysis: KAST and the trade window, enemy-only kills and damage, aces, flawless rounds, surrendered rounds, which side attacked, and how a weapon is named; where paging stops, including past a page of games shared with another account, that a run that gives up or hits the page cap records nothing, fetching single matches by id or Tracker.gg link, that every run exports while only `--publish` loads it, and never after a failed account, and that each run is recorded for the status page, including one stopped by a rejected key |
 | `tests/test_stats.py` | 16 | The formulas, per match, per side and per weapon, against figures worked out by hand, that no rounding happens, the zero-denominator cases, and how an agent's best map is chosen |
 | `tests/test_rebuild.py` | 10 | That the archive reproduces the database, fills a new column, gives agents their roles, carries each account's sync point, and that a changed value is caught; that rebuilding a whole file keeps Django's tables, replays into emptied tables and never writes to the old file |
 | `tests/test_export.py` | 11 | What gets published per act, that only the splits the Worker serves are published and in the order the local queries give, agent-map rows, KAST, aces and flawless rounds, attack and defence, weapons, that ranks are never combined, and that the export loads into the Worker's schema |
 | `tests/test_migrations.py` | 4 | That the migrations create every match table, that the four two-column foreign keys survive, that the three large tables stay `WITHOUT ROWID`, and that no model change lacks a migration |
 | `tests/test_commands.py` | 6 | That every script has a `manage.py` command, that one runs and a failed run exits non-zero, and that the commands refuse a database with unapplied migrations, except `rebuild` |
-| `tests/test_web.py` | 17 | That settings refuse to start without a `SECRET_KEY` outside development and read `DEBUG` strictly, that every page sends a signed-out visitor to login, signing in and out, and that the admin turns away anyone not staff |
+| `tests/test_web.py` | 41 | That settings refuse to start without a `SECRET_KEY` outside development and read `DEBUG` strictly, that every page sends a signed-out visitor to login and opens for a signed-in one, signing in and out, and that the admin turns away anyone not staff |
+| `tests/test_dashboard.py` | 27 | The figures on each rendered page, read out of the HTML and checked against ones worked out by hand: the overview and the counting rule, ticking accounts, one account's own page, rank and level, the latest act by default, date ranges, bad filters explained, every split, the best map, which trends get a chart and that its values are the table's, the match list and how many it shows, htmx getting only the swapped block and the shortest URL, and the status page |
+| `tests/test_isolation.py` | 1 | That a database test run on its own, in a fresh pytest, never opens the configured database file |
 | `tests/test_report.py` | 14 | Rounding at display, including that a delta rounding to zero prints without a minus sign, choosing accounts with `--account`, date ranges and bad ones, the starred best map, and the recent matches with their sparkline |
 
 The tests need no database and no API key. The config tests read fixtures committed to the repository. Every database test runs against a database built from the migrations once per run, in memory, inside a transaction rolled back when the test ends, so no test can contaminate another. The rebuild tests use migrated files in a temporary folder, reached as second databases the way `rebuild` reaches its own.
@@ -442,8 +467,9 @@ Matches do leave the window eventually, so each raw response is still archived a
 | `valstats/` | settings, read from the environment, and the URLs |
 | `users/` | the custom `User` model |
 | `matches/` | the match tables, created by hand-written SQL in its migration 0001, and the `manage.py` commands that run the pipeline |
-| `dashboard/` | the private dashboard |
+| `dashboard/` | the private dashboard: `filters.py` reads the query string, `panels.py` builds each split from `db` and `stats`, `views.py` serves the pages |
 | `templates/` | the base page and the login page |
+| `static/` | the CSS design system, the chart script, and the vendored htmx and Chart.js |
 
 **Everything else:**
 

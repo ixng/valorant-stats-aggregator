@@ -1,0 +1,54 @@
+{% load figures %}{% if not panel.rows %}
+  <p class="empty">No competitive matches in this selection.</p>
+{% else %}
+  {% with s=panel.sparkline %}{% if s %}
+    <figure class="spark">
+      <figcaption>Headshot % by match, oldest to newest</figcaption>
+      <svg viewBox="0 0 {{ s.width }} {{ s.height }}" preserveAspectRatio="none" role="img"
+           aria-label="Headshot percentage by match, from {{ s.low|fixed:1 }} to {{ s.high|fixed:1 }}. Each match's value is in the table below.">
+        {% for segment in s.segments %}<polyline points="{{ segment }}" />{% endfor %}
+        {% if s.last %}
+          {# A zero-length line with round caps draws a round dot, which stays round when the SVG stretches to its width. #}
+          <polyline class="ring" points="{{ s.last.0 }},{{ s.last.1 }} {{ s.last.0 }},{{ s.last.1 }}" />
+          <polyline class="dot" points="{{ s.last.0 }},{{ s.last.1 }} {{ s.last.0 }},{{ s.last.1 }}" />
+        {% endif %}
+      </svg>
+      <p class="spark-range muted">Low {{ s.low|fixed:1 }}, high {{ s.high|fixed:1 }}{% if s.last %}; the dot is the latest match{% endif %}</p>
+    </figure>
+  {% endif %}{% endwith %}
+  <div class="table-wrap">
+    <table class="stats matches">
+      <thead>
+        <tr>
+          <th scope="col" class="label">Played (UTC)</th>
+          <th scope="col" class="text">Account</th>
+          <th scope="col" class="text">Agent</th>
+          <th scope="col" class="text">Map</th>
+          <th scope="col">Result</th>
+          <th scope="col">K / D / A</th>
+          <th scope="col">K/D</th>
+          <th scope="col">ACS</th>
+          <th scope="col">ADR</th>
+          <th scope="col">HS %</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in panel.rows %}
+          <tr data-row="{{ row.match_id }} {{ row.account }}">
+            <th scope="row" class="label">{{ row.started_at|when }}</th>
+            <td class="text">{{ row.account }}</td>
+            <td class="text">{{ row.agent }}</td>
+            <td class="text">{{ row.map }}</td>
+            <td data-stat="result" class="result {{ row.outcome }}"><span class="outcome">{{ row.outcome }}</span> {{ row.team_rounds_won }}-{{ row.team_rounds_lost }}</td>
+            <td data-stat="kda">{{ row.kills }} / {{ row.deaths }} / {{ row.assists }}</td>
+            <td data-stat="kd">{{ row.kd|fixed:2 }}</td>
+            <td data-stat="acs">{{ row.acs|fixed:1 }}</td>
+            <td data-stat="adr">{{ row.adr|fixed:1 }}</td>
+            <td data-stat="hs_percent">{{ row.hs_percent|fixed:1 }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="note">Newest first. A match two chosen accounts played together is listed once for each. Private to this dashboard: the public API publishes sums only.</p>
+{% endif %}

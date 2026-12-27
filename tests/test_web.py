@@ -7,6 +7,7 @@ site is private and that it refuses to start insecurely.
 import os
 import subprocess
 import sys
+from urllib.parse import quote
 
 import pytest
 from django.urls import reverse
@@ -76,29 +77,47 @@ def test_debug_is_off_for_anything_but_an_explicit_yes(value):
 # Login
 # ----------------------------------------------------------------------------
 
-# Every page of the site. A page added to urls.py belongs here too, so this
-# test proves it is private.
-PRIVATE_PAGES = ["dashboard:index"]
+# Every page of the site, as (URL name, arguments). A page added to urls.py
+# belongs here too, so these tests prove it is private.
+PRIVATE_PAGES = [
+    ("dashboard:index", []),
+    ("dashboard:overall", ["combined"]),
+    ("dashboard:overall", ["me#tag"]),
+    *[
+        ("dashboard:stats", ["combined", split])
+        for split in (
+            "agent",
+            "agent-map",
+            "role",
+            "map",
+            "weapon",
+            "side",
+            "month",
+            "act",
+            "matches",
+        )
+    ],
+    ("dashboard:status", []),
+]
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("page", PRIVATE_PAGES)
-def test_pages_send_a_signed_out_visitor_to_login(client, page):
-    url = reverse(page)
+@pytest.mark.parametrize("name,args", PRIVATE_PAGES)
+def test_pages_send_a_signed_out_visitor_to_login(client, name, args):
+    url = reverse(name, args=args)
 
     response = client.get(url)
 
     assert response.status_code == 302
-    assert response.url == f"{reverse('login')}?next={url}"
+    assert response.url == f"{reverse('login')}?next={quote(url)}"
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("page", PRIVATE_PAGES)
-def test_pages_open_for_a_signed_in_user(client, django_user_model, page):
+@pytest.mark.parametrize("name,args", PRIVATE_PAGES)
+def test_pages_open_for_a_signed_in_user(conn, client, django_user_model, name, args):
     user = django_user_model.objects.create_user(username="ian", password="unused")
     client.force_login(user)
 
-    response = client.get(reverse(page))
+    response = client.get(reverse(name, args=args), follow=True)
 
     assert response.status_code == 200
     assert "Signed in as ian" in response.text

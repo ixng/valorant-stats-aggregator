@@ -1,0 +1,70 @@
+{# The block htmx swaps. Links and the form inside it are boosted: they fetch  #}
+{# only this block and replace it, and push the URL, so back and forward work. #}
+<div id="main" hx-boost="true" hx-target="#main" hx-swap="outerHTML" hx-indicator="#main">
+  <form class="filters" method="get" action="{{ form_action }}"
+        hx-get="{{ form_action }}" hx-trigger="change, submit" hx-push-url="true">
+    <div class="filter">
+      <label for="season">Act</label>
+      <select name="season" id="season">
+        <option value=""{% if not selection.raw.season %} selected{% endif %}>Latest{% if selection.seasons %} ({{ selection.seasons.0 }}){% endif %}</option>
+        <option value="all"{% if selection.raw.season == "all" %} selected{% endif %}>Every act</option>
+        {% for season in selection.seasons %}
+          <option value="{{ season }}"{% if selection.raw.season == season %} selected{% endif %}>{{ season }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="filter">
+      <label for="start">From</label>
+      <input type="date" name="start" id="start" value="{{ selection.raw.start|default:'' }}">
+    </div>
+    <div class="filter">
+      <label for="end">Before</label>
+      <input type="date" name="end" id="end" value="{{ selection.raw.end|default:'' }}">
+    </div>
+    <fieldset class="filter accounts">
+      <legend>Accounts</legend>
+      {% for account in selection.stored %}
+        {% with name=account.name|add:"#"|add:account.tag %}
+          <label class="check">
+            <input type="checkbox" name="account" value="{{ name }}"{% if name in selection.chosen_labels %} checked{% endif %}>
+            {{ name }}
+          </label>
+        {% endwith %}
+      {% empty %}
+        <span class="muted">None stored yet</span>
+      {% endfor %}
+    </fieldset>
+    {% if split == "matches" and panel %}
+      <div class="filter">
+        <label for="recent">Show</label>
+        <select name="recent" id="recent">
+          {% for choice in panel.recent_choices %}
+            <option value="{{ choice }}"{% if choice == panel.recent %} selected{% endif %}>{% if choice == "all" %}every match{% else %}latest {{ choice }}{% endif %}</option>
+          {% endfor %}
+        </select>
+      </div>
+    {% endif %}
+    <noscript><button type="submit" class="button">Apply</button></noscript>
+  </form>
+
+  <nav class="tabs" aria-label="Splits">
+    {% for tab in tabs %}
+      <a href="{{ tab.url }}"{% if tab.split == split %} aria-current="page"{% endif %}>{{ tab.title }}</a>
+    {% endfor %}
+  </nav>
+
+  <section class="panel" aria-live="polite">
+    {% if selection.error %}
+      <p class="error" role="alert">{{ selection.error }}</p>
+    {% else %}
+      <p class="scope muted">
+        Competitive, {% if selection.season %}act {{ selection.season }}{% else %}every act{% endif %},
+        {% if selection.start or selection.end %}{% if selection.start %}from {{ selection.start|slice:":10" }} {% endif %}{% if selection.end %}to before {{ selection.end|slice:":10" }} {% endif %}UTC,{% else %}any date,{% endif %}
+        {{ selection.chosen|length }} of {{ selection.stored|length }} accounts
+      </p>
+      {% with "dashboard/panels/"|add:panel.template|add:".html" as panel_template %}
+        {% include panel_template %}
+      {% endwith %}
+    {% endif %}
+  </section>
+</div>
