@@ -13,6 +13,8 @@ import sqlite3
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.db import connections
 
 import db
 import ingest
@@ -274,3 +276,82 @@ def test_rebuilding_a_file_never_writes_to_the_old_one(old_path, tmp_path):
     rebuild.rebuild_file(old_path, tmp_path / "new.db", MAPS)
 
     assert old_path.read_bytes() == before
+
+
+# ----------------------------------------------------------------------------
+# Loading a file into PostgreSQL, as manage.py load_sqlite does
+# ----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def second_database(monkeypatch):
+    """Let a test that uses conn open an SQLite file beside it.
+
+    Django refuses a listed database a test did not declare, and these exist
+    only while the command runs. It checks on connecting, and lets an unlisted
+    one through, so each is taken off the list for that moment.
+    """
+    real = rebuild.database
+
+    @contextlib.contextmanager
+    def connected(alias, name):
+        with real(alias, name) as connection:
+            settings = connections.settings.pop(alias)
+            connection.ensure_connection()
+            connections.settings[alias] = settings
+            yield connection
+
+    monkeypatch.setattr(rebuild, "database", connected)
+
+
+def test_a_file_loads_into_postgresql(old_path, conn, second_database, capsys):
+    before = old_path.read_bytes()
+
+    call_command("load_sqlite", str(old_path))
+
+    assert "loaded 2 matches from old.db" in capsys.readouterr().out
+    assert db.headline_stats(conn)["kills"] == 42
+    assert db.headline_stats(conn)["matches"] == 2
+    # The raw responses come too, or nothing could be rebuilt from here later.
+    assert len(list(rebuild.archived_matches(conn))) == 2
+    assert old_path.read_bytes() == before
+
+
+def test_a_second_load_is_refused(old_path, conn, second_database):
+    call_command("load_sqlite", str(old_path))
+
+    with pytest.raises(CommandError, match="already holds 2 matches"):
+        call_command("load_sqlite", str(old_path))
+
+    assert db.headline_stats(conn)["matches"] == 2
+
+
+def test_a_load_that_fails_partway_leaves_nothing(
+    old_path, conn, second_database, monkeypatch
+):
+    """Half a load would be refused by the next run, and be hard to notice."""
+    save = ingest.save_match
+
+    def fail_on_the_second(target, match):
+        if match["metadata"]["match_id"] == "match-2":
+            raise RuntimeError("stopped")
+        save(target, match)
+
+    monkeypatch.setattr(ingest, "save_match", fail_on_the_second)
+
+    with pytest.raises(RuntimeError, match="stopped"):
+        call_command("load_sqlite", str(old_path))
+
+    assert db.fetch_value(conn, "SELECT COUNT(*) FROM matches") == 0
+
+
+def test_a_missing_file_is_refused_by_name(conn, tmp_path):
+    with pytest.raises(CommandError, match=r"typo\.db is not a file"):
+        call_command("load_sqlite", str(tmp_path / "typo.db"))
+
+
+def test_a_load_into_sqlite_is_refused(old_path, conn, monkeypatch):
+    monkeypatch.setattr(conn, "vendor", "sqlite")
+
+    with pytest.raises(CommandError, match="this one is sqlite"):
+        call_command("load_sqlite", str(old_path))

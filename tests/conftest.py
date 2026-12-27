@@ -1,9 +1,9 @@
 """Shared fixtures: a database with the real schema, and a way to fill it.
 
-The schema comes from running the migrations, once per test run, into an
-in-memory database. Each test runs inside a transaction that is rolled back
-afterwards, so nothing depends on valstats.db existing and no test can
-contaminate another.
+The schema comes from running the migrations, once per test run, into a
+separate PostgreSQL test database. Each test runs inside a transaction that is
+rolled back afterwards, so nothing depends on the real database and no test
+can contaminate another.
 """
 
 import pytest
@@ -49,8 +49,8 @@ def conn(db):
     """
     connection = queries.connect()
     name = str(connection.settings_dict["NAME"])
-    # Every test database here is in memory. Anything else is a real file.
-    assert "mode=memory" in name, f"refusing to run a test against {name}"
+    # Django names its test database test_ plus the real one's name.
+    assert name.startswith("test_"), f"refusing to run a test against {name}"
     queries.insert_map(
         connection, {"map_id": "map-ascent", "name": "Ascent", "is_standard_map": 1}
     )

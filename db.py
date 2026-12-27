@@ -519,7 +519,7 @@ def scope(season=None, start=None, end=None):
 # damage and damage_received are enemy-only, summed from the round damage
 # events. The API's match-level damage.dealt also counts teammates and often
 # the player's own damage; enemy-only is what Tracker.gg shows, and matches it
-# to the decimal (see README, Verification). The API's figures stay stored as
+# to the decimal (see DESIGN.md, Verification). The API's figures stay stored as
 # damage_dealt and damage_received.
 TOTALS = (
     "COUNT(DISTINCT m.match_id) AS matches, "

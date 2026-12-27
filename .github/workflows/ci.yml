@@ -19,6 +19,28 @@ jobs:
       # one signs nothing that leaves the run, so it is not a secret, and
       # leaving DEBUG off tests the settings a server would use.
       SECRET_KEY: ci-only-not-a-secret
+      # The server below. Django creates test_valstats on it for the run, so
+      # no database called valstats has to exist.
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/valstats
+    services:
+      postgres:
+        # The same major version as local development.
+        image: postgres:18
+        env:
+          # The image will not start without a password. The server is deleted
+          # with the run, so this is not a secret either.
+          POSTGRES_PASSWORD: postgres
+          # Sorts text by byte, as the real database does. The image's default
+          # sorts like a dictionary, which reorders names.
+          POSTGRES_INITDB_ARGS: "--locale=C --encoding=UTF8"
+        ports:
+          - 5432:5432
+        # Hold the steps back until the server accepts connections.
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -40,7 +62,7 @@ jobs:
       - name: Check formatting
         run: black --check .
 
-      # No valstats.db and no API key exist here. Every test builds its own
-      # in-memory database or reads a fixture committed to the repo.
+      # No real data and no API key exist here. The tests run on a database
+      # built from the migrations, or read a fixture committed to the repo.
       - name: Tests
         run: pytest -v
