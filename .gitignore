@@ -20,3 +20,6 @@ worker/stats.sql
 docs/
 .claude/ 
 .worktrees/
+
+
+staticfiles/

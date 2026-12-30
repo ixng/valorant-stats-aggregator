@@ -146,10 +146,14 @@ STATIC_URL = "static/"
 # The site's CSS and JavaScript, including the vendored htmx and Chart.js.
 STATICFILES_DIRS = [BASE_DIR / "static"]
 
+# Where collectstatic gathers every static file, for Nginx to serve. Django
+# serves none itself once DEBUG is off.
+STATIC_ROOT = os.environ.get("STATIC_ROOT", BASE_DIR / "staticfiles")
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-# Cookies only over HTTPS once off a development machine. Caddy terminates
-# TLS in 2.7, so the flags are set here and the proxy header is trusted.
+# Cookies only over HTTPS once off a development machine. Nginx handles HTTPS, 
+# so the flags are set here and the proxy header is trusted.
 if not DEBUG:
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
