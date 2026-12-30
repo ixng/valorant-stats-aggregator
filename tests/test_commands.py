@@ -55,6 +55,6 @@ def test_a_migrated_database_passes_the_check(conn):
     PipelineCommand().check_migrations()
 
 
-def test_rebuild_skips_the_check_because_it_migrates_its_own_copy():
+def test_rebuild_skips_the_check_because_it_migrates_itself():
     assert rebuild_command.Command.requires_migrations_checks is False
     assert PipelineCommand.requires_migrations_checks is True

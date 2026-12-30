@@ -4,7 +4,7 @@ from matches.management.pipeline import PipelineCommand
 
 class Command(PipelineCommand):
     help = rebuild.DESCRIPTION
-    # rebuild migrates its own copy, so the database it reads may be behind.
+    # rebuild runs any waiting migration itself.
     requires_migrations_checks = False
 
     def add_arguments(self, parser):

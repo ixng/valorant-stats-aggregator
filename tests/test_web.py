@@ -66,6 +66,15 @@ def test_settings_read_the_secret_key_from_the_environment():
     assert result.stdout.split() == ["False", "50"]
 
 
+@pytest.mark.parametrize("url", ["", "sqlite:///valstats.db"])
+def test_settings_refuse_anything_but_postgresql(url):
+    """A fallback would let ingest write matches where the site never looks."""
+    result = load_settings(DEBUG="true", DATABASE_URL=url)
+
+    assert result.returncode != 0
+    assert "DATABASE_URL must name a PostgreSQL database" in result.stderr
+
+
 @pytest.mark.parametrize("value", ["", "0", "no", "False", "off", "nonsense"])
 def test_debug_is_off_for_anything_but_an_explicit_yes(value):
     result = load_settings(DEBUG=value, SECRET_KEY="x" * 50)

@@ -84,26 +84,21 @@ Reads the local database only and makes no API calls. Without `--season` every a
 
 ### Rebuild from the archive
 
-`rebuild` works only on an SQLite file for now, and refuses on PostgreSQL. A PostgreSQL version is the next piece of work. To run it on a file, name the file for that one command:
-
 ```bash
-DATABASE_URL=sqlite:///$PWD/valstats.db python manage.py rebuild
-DATABASE_URL=sqlite:///$PWD/valstats.db python manage.py rebuild --replace
+python manage.py rebuild
+python manage.py rebuild --replace
+python manage.py rebuild --replace --expect performances.kills
 ```
 
 Every match's raw API response is stored compressed in `match_archives`. When the extractor learns to read a new field, `rebuild` replays every archived match through it, so the new column is filled for all of history and not just for matches ingested from then on. It makes no API calls, which matters because the API no longer serves the older matches.
 
-It copies the database to `valstats.rebuilt.db`, migrates the copy, empties the match tables and replays the archive into them. The copy keeps Django's own tables, so the login and the migration history survive. It then compares every column the old file already had against the rebuilt one, and `--replace` swaps the new file in only if they all match, keeping the old one as `valstats.before-rebuild-<timestamp>.db`.
+It runs in one transaction. It copies the match tables aside, empties them, runs any waiting migration, replays the archive, and compares every old column with the copy. Without `--replace` it reports the result and undoes everything, the migration included. With it, the result is kept only if they all match. Accounts, logins and the ingest history are left alone.
 
-A schema change is a new migration in `matches/migrations`. When it adds a column the archive can fill, run `rebuild` instead of `migrate`: the migration then runs on the copy, the column is filled from the archive, and the old file, which lacks the column, is the one compared against.
+`--expect` names a column whose figures are meant to change, such as after correcting a formula. Any other difference still stops it. Repeat it for more than one column.
 
-### Load an SQLite file into PostgreSQL
+An ingest started meanwhile waits for it to finish. The dashboard keeps showing the old figures, except that a page reading a table a migration alters waits too.
 
-```bash
-python manage.py load_sqlite valstats.db
-```
-
-Fills an empty PostgreSQL database by replaying the file's archived responses, the way `rebuild` does. It opens the file read-only and loads everything in one transaction, so a run that fails leaves nothing behind. Logins and the ingest history do not come across; make the login again with `createsuperuser`.
+A schema change is a new migration in `matches/migrations`. When it adds a column the archive can fill, run `rebuild --replace` instead of `migrate`.
 
 ### Publish the aggregates
 
@@ -128,7 +123,7 @@ curl -s https://valstats-api.ixng.workers.dev/stats/combined | grep -E 'season|m
 
 Settings come from `.env`, and `.env.example` lists them all.
 
-**`DATABASE_URL`** names the database. `postgres:///valstats` has no host, so it connects to the server on this machine as your own user. The database is created with `--locale=C`, which sorts text by its bytes, so `Ronin3265` comes before `donner kebab`. Homebrew's default sorts like a dictionary and puts them the other way round. A database's locale cannot be changed after it is created.
+**`DATABASE_URL`** names the database. It is required and has to be PostgreSQL. `postgres:///valstats` has no host, so it connects to the server on this machine as your own user. The database is created with `--locale=C`, which sorts text by its bytes, so `Ronin3265` comes before `donner kebab`. Homebrew's default sorts like a dictionary and puts them the other way round. A database's locale cannot be changed after it is created.
 
 **`DEBUG` and `SECRET_KEY`.** Without `DEBUG=true`, Django refuses to start unless `SECRET_KEY` is set, so a server that forgot its settings fails closed.
 
@@ -209,7 +204,7 @@ There are no secrets to set in Cloudflare. The Worker holds no API key and calls
 
 ## Tests and CI
 
-255 tests, run by GitHub Actions on every push and every pull request along with
+260 tests, run by GitHub Actions on every push and every pull request along with
 `ruff` and `black --check`.
 
 ```bash
@@ -223,16 +218,16 @@ pytest -v
 | `tests/test_db.py` | 64 | The per-match counting rule, choosing any subset of accounts, enemy-only damage, attack and defence, kills with a weapon against rounds carrying it, roles and which agents lack one, the queue and act filters, date ranges at their edges and every query honouring them, the month and act trends, agents by map, the match-by-match series, rank and peak rank, idempotency, the split allowlist, foreign key enforcement |
 | `tests/test_ingest.py` | 41 | First bloods, and the round analysis: KAST and the trade window, enemy-only kills and damage, aces, flawless rounds, surrendered rounds, which side attacked, and how a weapon is named; where paging stops, including past a page of games shared with another account, that a run that gives up or hits the page cap records nothing, fetching single matches by id or Tracker.gg link, that every run exports while only `--publish` loads it, and never after a failed account, and that each run is recorded for the status page, including one stopped by a rejected key |
 | `tests/test_stats.py` | 16 | The formulas, per match, per side and per weapon, against figures worked out by hand, that no rounding happens, the zero-denominator cases, and how an agent's best map is chosen |
-| `tests/test_rebuild.py` | 15 | That the archive reproduces the database, fills a new column, gives agents their roles, carries each account's sync point, and that a changed value is caught; that rebuilding a whole file keeps Django's tables, replays into emptied tables and never writes to the old file; that `load_sqlite` fills PostgreSQL from a file, leaves nothing behind if it fails partway, and refuses a missing file, a database that already has matches, or one that is not PostgreSQL |
+| `tests/test_rebuild.py` | 18 | That a rebuild reproduces what was stored and really replays it, that any difference, a match with no response or an altered response stops it and undoes it, that nothing is kept without `--replace`, that accounts, logins and the run history are left alone, that `--expect` allows the named column and no other, that a new column or table is filled for old matches and a migration is undone with the rest, and that the replay can fill another set of tables |
 | `tests/test_export.py` | 11 | What gets published per act, that only the splits the Worker serves are published and in the order the local queries give, agent-map rows, KAST, aces and flawless rounds, attack and defence, weapons, that ranks are never combined, and that the export loads into the Worker's schema |
 | `tests/test_migrations.py` | 3 | That the migrations create every match table, that the four two-column foreign keys survive, and that no model change lacks a migration |
 | `tests/test_commands.py` | 6 | That every script has a `manage.py` command, that one runs and a failed run exits non-zero, and that the commands refuse a database with unapplied migrations, except `rebuild` |
-| `tests/test_web.py` | 41 | That settings refuse to start without a `SECRET_KEY` outside development and read `DEBUG` strictly, that every page sends a signed-out visitor to login and opens for a signed-in one, signing in and out, and that the admin turns away anyone not staff |
+| `tests/test_web.py` | 43 | That settings refuse to start without a `SECRET_KEY` outside development or without a PostgreSQL `DATABASE_URL`, and read `DEBUG` strictly, that every page sends a signed-out visitor to login and opens for a signed-in one, signing in and out, and that the admin turns away anyone not staff |
 | `tests/test_dashboard.py` | 27 | The figures on each rendered page, read out of the HTML and checked against ones worked out by hand: the overview and the counting rule, ticking accounts, one account's own page, rank and level, the latest act by default, date ranges, bad filters explained, every split, the best map, which trends get a chart and that its values are the table's, the match list and how many it shows, htmx getting only the swapped block and the shortest URL, and the status page |
 | `tests/test_isolation.py` | 1 | That a database test run on its own, in a fresh pytest, never opens the configured database |
 | `tests/test_report.py` | 14 | Rounding at display, including that a delta rounding to zero prints without a minus sign, choosing accounts with `--account`, date ranges and bad ones, the starred best map, and the recent matches with their sparkline |
 
-The tests need a running PostgreSQL, with `DATABASE_URL` set, and no API key. Django creates a separate `test_valstats` on the same server and deletes it afterwards. GitHub Actions starts its own PostgreSQL 18 for each run. The config tests read fixtures committed to the repository. Every database test runs against a database built from the migrations once per run, inside a transaction rolled back when the test ends, so no test can contaminate another. The rebuild tests use migrated files in a temporary folder, reached as second databases the way `rebuild` reaches its own.
+The tests need a running PostgreSQL, with `DATABASE_URL` set, and no API key. Django creates a separate `test_valstats` on the same server and deletes it afterwards. GitHub Actions starts its own PostgreSQL 18 for each run. The config tests read fixtures committed to the repository. Every database test runs against a database built from the migrations once per run, inside a transaction rolled back when the test ends, so no test can contaminate another. The tests that need a waiting migration write one to a temporary folder.
 
 ## Project layout
 
@@ -244,7 +239,7 @@ The tests need a running PostgreSQL, with `DATABASE_URL` set, and no API key. Dj
 | `api.py` | HTTP client: rate limiting, retries, typed errors |
 | `resolve.py` | resolves accounts to PUUIDs |
 | `ingest.py` | fetches matches and stores them |
-| `rebuild.py` | rebuilds an SQLite database from its archive of raw responses |
+| `rebuild.py` | rebuilds the match tables from the archive of raw responses |
 | `db.py` | the connection, writes and aggregation queries |
 | `stats.py` | turns the stored sums into rates |
 | `report.py` | prints the stats in a terminal |

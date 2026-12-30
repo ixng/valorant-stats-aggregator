@@ -8,7 +8,6 @@ from dotenv import load_dotenv
 # from any working directory.
 ROOT = pathlib.Path(__file__).parent
 
-DB_PATH = ROOT / "valstats.db"
 CONFIG_PATH = ROOT / "accounts.toml"
 MAP_PATH = ROOT / "maps.toml"
 WEAPON_PATH = ROOT / "weapons.toml"
