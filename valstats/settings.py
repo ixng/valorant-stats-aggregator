@@ -152,7 +152,7 @@ STATIC_ROOT = os.environ.get("STATIC_ROOT", BASE_DIR / "staticfiles")
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-# Cookies only over HTTPS once off a development machine. Nginx handles HTTPS, 
+# Cookies only over HTTPS once off a development machine. Nginx handles HTTPS,
 # so the flags are set here and the proxy header is trusted.
 if not DEBUG:
     SESSION_COOKIE_SECURE = True
