@@ -9,7 +9,8 @@ variables and never of code (roadmap 2.0). The variables:
                     tracebacks to the world.
     SECRET_KEY      Required unless DEBUG is on. Signs sessions and CSRF tokens.
     ALLOWED_HOSTS   Comma-separated host names the site answers to.
-    DATABASE_URL    Defaults to the SQLite file config.DB_PATH names.
+    DATABASE_URL    Required, and has to be PostgreSQL: postgres:///valstats is
+                    the local server.
 
 Paths come from config.py, as the pipeline's do, so nothing depends on the
 directory the code is run from.
@@ -102,15 +103,15 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "valstats.wsgi.application"
 
-# One database, the same file the pipeline writes. Django's SQLite backend
-# turns on PRAGMA foreign_keys for every connection it opens, which db.connect
-# does by hand today. Any other PRAGMA belongs in OPTIONS["init_command"] here
-# and nowhere else, so moving to PostgreSQL in 2.6 has one place to change.
-DATABASES = {
-    "default": dj_database_url.parse(
-        os.environ.get("DATABASE_URL", f"sqlite:///{config.DB_PATH}")
-    ),
-}
+# One database, which the pipeline and the site share. No fallback: with one, a
+# terminal missing the variable would write matches somewhere nobody reads.
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+if not DATABASE_URL.startswith(("postgres://", "postgresql://")):
+    raise ImproperlyConfigured(
+        "DATABASE_URL must name a PostgreSQL database, such as "
+        "postgres:///valstats. Set it in .env."
+    )
+DATABASES = {"default": dj_database_url.parse(DATABASE_URL)}
 
 AUTH_USER_MODEL = "users.User"
 

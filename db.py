@@ -6,12 +6,13 @@ from django.db import connections, transaction
 # Connection
 #
 # Every query goes through Django's connection, so the pipeline, the commands,
-# the dashboard and the tests share one, and a second database is only a
-# second alias (rebuild uses one). The schema is the migrations' job, in
+# the dashboard and the tests share one. The schema is the migrations' job, in
 # matches/migrations, not this module's.
 #
-# Placeholders are %(name)s, which Django translates for SQLite and which
-# PostgreSQL reads as it is. A literal % in a statement that takes parameters
+# No statement here names a schema, so rebuild.replay can send the same writes
+# to another set of tables.
+#
+# Placeholders are %(name)s. A literal % in a statement that takes parameters
 # has to be written %%.
 # ----------------------------------------------------------------------------
 
@@ -70,22 +71,6 @@ def execute_many(conn, sql, rows):
     if rows:
         with conn.cursor() as cursor:
             cursor.executemany(sql, rows)
-
-
-def refresh_statistics(conn):
-    """Record row counts per table and index, so the query planner chooses well.
-
-    Without them SQLite guesses, and on this data it guesses badly for the
-    per-act queries: measured on 647 matches, the D1 export took 326 ms before
-    and 59 ms after. The counts go in SQLite's own sqlite_stat1 table and no
-    data is touched. They are a snapshot, so this runs after every write that
-    changes table sizes much: the end of ingestion and of a rebuild.
-
-    SQLite only. PostgreSQL keeps its statistics up to date by itself, so on
-    any other database this does nothing.
-    """
-    if conn.vendor == "sqlite":
-        execute(conn, "ANALYZE")
 
 
 # ----------------------------------------------------------------------------

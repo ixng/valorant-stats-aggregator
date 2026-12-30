@@ -916,7 +916,6 @@ def run(args):
         mode = "full sweep" if args.full else "stopping at stored matches"
         print(f"{total_matches} new matches across {len(accounts)} accounts ({mode})")
     db.set_agent_roles(conn, agents)
-    db.refresh_statistics(conn)
     for agent in db.agents_without_role(conn):
         print(
             f"{agent} has no role in {config.AGENT_PATH.name}, "
