@@ -1,0 +1,13 @@
+[Unit]
+Description=valstats website (Gunicorn)
+After=network.target postgresql.service
+
+[Service]
+User=valstats
+Group=valstats
+WorkingDirectory=/srv/valstats/app
+ExecStart=/srv/valstats/app/.venv/bin/gunicorn valstats.wsgi:application --bind 127.0.0.1:8000 --workers 2
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
